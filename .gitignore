@@ -1,0 +1,36 @@
+# Dependencies & Environments
+node_modules/
+.pnp
+.pnp.js
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Next.js
+frontend/.next/
+frontend/out/
+frontend/build/
+
+# Local Data & Uploads (never commit runtime DB or secrets)
+backend/data/
+backend/uploads/
+*.db
+*.sqlite3
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env.local
+*.pem
+*.key
+
+# Testing & Logs
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
