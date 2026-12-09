@@ -1,5 +1,6 @@
 """Application configuration loaded strictly from server-side environment variables."""
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import List
@@ -18,10 +19,19 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Jewelers Promise API"
+    app_version: str = Field(default="0.1.0")
     app_env: str = Field(default="development")
     demo_mode: bool = Field(default=True)
     api_v1_prefix: str = Field(default="/api/v1")
     allowed_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+
+    # Configurable GST & Fairness Policy (versioned, pending accountant/CBIC review)
+    gst_policy_version: str = Field(default="policy v1: pending accountant/CBIC review")
+    gst_rate_total: Decimal = Field(default=Decimal("0.03"))
+    cgst_rate: Decimal = Field(default=Decimal("0.015"))
+    sgst_rate: Decimal = Field(default=Decimal("0.015"))
+    fairness_deduction_threshold_pct: Decimal = Field(default=Decimal("5.0"))
+    fairness_gst_tolerance_inr: Decimal = Field(default=Decimal("1.00"))
 
     # Supabase (optional in local demo mode; mandatory for production cloud persistence)
     supabase_url: str = Field(default="")
@@ -39,17 +49,6 @@ class Settings(BaseSettings):
     gold_rate_api_url: str = Field(default="")
     gold_rate_api_key: str = Field(default="")
     gold_rate_stale_minutes: int = Field(default=60)
-
-    # Lyzr Agent Studio (server-side only)
-    lyzr_api_key: str = Field(default="")
-    lyzr_api_url: str = Field(default="https://agent-prod.studio.lyzr.ai/v3/inference/chat/")
-    lyzr_fairness_agent_id: str = Field(default="")
-    lyzr_compliance_agent_id: str = Field(default="")
-    lyzr_explainer_agent_id: str = Field(default="")
-
-    # Gemini API (server-side only)
-    gemini_api_key: str = Field(default="")
-    gemini_model: str = Field(default="gemini-2.5-flash")
 
     # QR & Upload Security
     qr_session_ttl_minutes: int = Field(default=30)
@@ -69,12 +68,8 @@ class Settings(BaseSettings):
         return bool(self.supabase_url and self.supabase_service_role_key)
 
     @property
-    def lyzr_configured(self) -> bool:
-        return bool(self.lyzr_api_key)
-
-    @property
-    def gemini_configured(self) -> bool:
-        return bool(self.gemini_api_key)
+    def db_mode(self) -> str:
+        return "supabase" if self.supabase_configured else "sqlite"
 
     @property
     def gold_rate_api_configured(self) -> bool:

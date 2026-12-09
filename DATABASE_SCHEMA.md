@@ -54,3 +54,16 @@
 
 ### 23. `ledger_entries` (Module D Hash Chain)
 - `id` PK, `store_id` FK, `sequence_no` INTEGER NOT NULL, `event_type` TEXT NOT NULL, `entity_type` TEXT NOT NULL, `entity_id` TEXT NOT NULL, `actor_id` TEXT, `actor_role` TEXT, `description` TEXT NOT NULL, `canonical_payload` TEXT NOT NULL, `payload_sha256` TEXT NOT NULL, `previous_hash` TEXT NOT NULL, `record_hash` TEXT NOT NULL, `signature_b64` TEXT NOT NULL, `signing_key_id` TEXT NOT NULL, `created_at` TEXT NOT NULL, UNIQUE `(store_id, sequence_no)`.
+
+### 24. `idempotency_keys` (Financial & Ledger Mutation Safety)
+- `id` PK, `store_id` FK, `idempotency_key` TEXT NOT NULL, `endpoint` TEXT NOT NULL, `request_sha256` TEXT NOT NULL, `response_status` INTEGER NOT NULL, `response_body` TEXT/JSONB NOT NULL, `created_at`, UNIQUE `(store_id, endpoint, idempotency_key)`.
+
+## 4. Extended Domain Tables (Migration `003_extended_entities.sql`)
+- `job_confirmations`: Both-party PIN acknowledgement (`pin_salt`, `pin_hash`, `terms_hash`, `failed_attempts`, `locked_until`, `confirmed_at`).
+- `material_events`: Fine-gold `ISSUE`/`RETURN`/`SCRAP`/`LOSS` events (`alloy_weight_g`, `purity_fraction`, `fine_gold_g`, `measurement_source`, `evidence_asset_id`).
+- `tolerance_profiles`: Craft-specific shape/volume/fine-gold tolerances and measurement uncertainty.
+- `design_assets`: CAD/PDF/image uploads with SHA-256 and private storage path.
+- `inspection_runs`: Three-Lock inspection runs (`algorithm_version`, `source_kind`, `input_hashes`, `result_payload`, `overall_status`).
+- `evidence_assets`: Unified evidence storage with SHA-256, `capture_type`, `measurement_source`, `extracted_fields`, `confirmed`.
+- `audit_reports`: Deterministic explainer & audit reports (`explainer_id`, `input_hash`, `policy_version`, `provider='DETERMINISTIC_EXPLAINER'`, `output_json`).
+- `ledger_checkpoints`: Signed chain-head checkpoints (`sequence_no`, `record_hash`, `signature_b64`, `signing_key_id`).

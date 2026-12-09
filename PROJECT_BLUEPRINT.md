@@ -48,10 +48,10 @@ It solves two core trust gaps in small jewellery shops:
 - QR code encodes the backend-backed frontend verification URL (`{NEXT_PUBLIC_APP_URL}/verify/{token}`), **never** raw client-generated JSON.
 - Public verification endpoint (`GET /api/v1/verify/{token}`) checks session validity, certificate SHA-256 + Ed25519 signature, and returns `VALID`, `INVALID`, `MODIFIED`, `EXPIRED`, or `REVOKED` without exposing unnecessary customer PII.
 
-### Module F — AI Business Assistant
-- Server-side integration with Lyzr Agent Studio (and Gemini fallback where configured) using actual database records retrieved by the backend.
+### Module F — Deterministic Record Explainer
+- Server-side deterministic, template-based explanations built strictly from persisted database records and computed backend values (no LLM).
 - Helps users understand gold exchange calculations, receipt line items, job-card statuses, and reconciliation differences in **English** and **Kannada**.
-- **Strict Guardrails**: Never computes authoritative financial totals, never invents records/rates, never accuses karigars, never exposes other stores' data, and displays a clear **"Configuration Required"** state when API credentials are absent.
+- **Strict Guardrails**: Never computes authoritative financial totals, never invents records/rates, never accuses karigars, never exposes other stores' data, and never states a number absent from the backend payload.
 
 ### Module G — Dashboard & Analytics
 - Live operational dashboard and reports computed strictly from persisted database records: total gold exchanged, transaction count, active job cards, pending reconciliations, inventory totals, recent ledger activity, and trends.

@@ -196,7 +196,6 @@ export interface ApiHealthResponse {
   service?: string;
   db_mode?: string;
   demo_mode?: boolean;
-  lyzr_configured?: boolean;
-  gemini_configured?: boolean;
+  gst_policy_version?: string;
   timestamp?: string;
 }

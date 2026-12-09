@@ -22,7 +22,7 @@ A full-stack jewellery trust &amp; operations platform for independent jewellers
 | **C** | Inventory &amp; Digital Gold Passport | `/inventory`, `/passport`, `/passport/[id]` · `huid.py` |
 | **D** | Tamper-Evident Digital Ledger | `/ledger` · `crypto.py` (SHA-256 hash chain + Ed25519 signatures) |
 | **E** | Public QR Receipt Verification | `/verify/[token]` |
-| **F** | AI Business Assistant | `AssistantDrawer` (Lyzr / Gemini server-side with `CONFIGURATION_REQUIRED` fallback) |
+| **F** | Deterministic Record Explainer | `AssistantDrawer` (deterministic template explanations in English & Kannada; no LLM) |
 | **G** | Dashboard &amp; Analytics | `/`, `/reports` |
 
 ## Quick Start

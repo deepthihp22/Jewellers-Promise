@@ -66,6 +66,6 @@
 | :--- | :--- | :--- |
 | Ledger Service & Checkpoints | **Missing** | `services/ledger.py`, signed chain-head checkpoints, and `/api/v1/ledger/*` endpoints do not exist. |
 | QR Verification Service | **Missing** | `services/verification.py`, hashed token lookup, revocation, and `/api/v1/verify/{token}` do not exist. |
-| Lyzr / Gemini AI Agents (A1–A4) | **Missing** | `services/lyzr_client.py`, `agent_reports`, and `/api/v1/ai/*` + `/assistant/chat` do not exist. |
+| Deterministic Explainers (Phase 5) | **Missing** | `services/explainers.py`, `audit_reports`, and `/api/v1/explain/*` + `/compliance/help` do not exist. |
 | Evidence Capture / OCR / Voice | **Missing** | No upload endpoint, SHA-256 hashing, OCR, or voice intake. |
 | Realtime WebSockets & Hardening | **Missing** | No `/ws/*`, no audit logging service, no rate-limit middleware wiring, no deployment configs. |

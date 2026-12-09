@@ -9,6 +9,8 @@ from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
+from app.core.config import get_settings
+
 
 class FairnessFinding(BaseModel):
     code: str
@@ -61,7 +63,25 @@ KARAT_TO_NOMINAL_FRACTION = {
 }
 
 
-def run_deterministic_fairness_audit(inp: FairnessAuditInput) -> FairnessAuditReport:
+def run_deterministic_fairness_audit(
+    inp: FairnessAuditInput,
+    deduction_threshold_pct: Optional[Decimal] = None,
+    gst_rate_total: Optional[Decimal] = None,
+    gst_tolerance_inr: Optional[Decimal] = None,
+    gst_policy_version: Optional[str] = None,
+) -> FairnessAuditReport:
+    settings = get_settings()
+    eff_ded_thresh = (
+        deduction_threshold_pct
+        if deduction_threshold_pct is not None
+        else settings.fairness_deduction_threshold_pct
+    )
+    eff_gst_rate = gst_rate_total if gst_rate_total is not None else settings.gst_rate_total
+    eff_gst_tol = (
+        gst_tolerance_inr if gst_tolerance_inr is not None else settings.fairness_gst_tolerance_inr
+    )
+    eff_policy_ver = gst_policy_version or settings.gst_policy_version
+
     findings: List[FairnessFinding] = []
     checks_run = 0
 
@@ -155,16 +175,16 @@ def run_deterministic_fairness_audit(inp: FairnessAuditInput) -> FairnessAuditRe
         total_ded = sum(Decimal(str(d.get("amount_inr", 0))) for d in inp.deductions)
         ded_pct = (total_ded / inp.indicative_gold_value_inr) * Decimal("100")
         checks_run += 1
-        if ded_pct > Decimal("5.0"):
+        if ded_pct > eff_ded_thresh:
             findings.append(
                 FairnessFinding(
                     code="ELEVATED_DEDUCTION_PERCENTAGE",
                     category="Deduction Review",
                     declared_value=f"₹{total_ded:.2f} ({ded_pct:.2f}% of indicative gold value)",
                     relevant_reference="Deductions vary by ornament type, solder content, and assay method; no universal fixed % exists",
-                    source="Jewelers Promise Deduction Threshold Advisory (>5%)",
+                    source=f"Jewelers Promise Deduction Threshold Advisory (>{eff_ded_thresh}%)",
                     customer_impact=f"Deductions reduce indicative gold value by {ded_pct:.2f}%.",
-                    risk_indicator="HIGH" if ded_pct > Decimal("10.0") else "MEDIUM",
+                    risk_indicator="HIGH" if ded_pct > (eff_ded_thresh * Decimal("2")) else "MEDIUM",
                     explanation=(
                         f"Total declared deductions equal {ded_pct:.2f}% of indicative gold value. "
                         "While high solder/impurity loss can occur in certain older ornaments, a clear itemised explanation is recommended."
@@ -212,21 +232,22 @@ def run_deterministic_fairness_audit(inp: FairnessAuditInput) -> FairnessAuditRe
             )
         )
 
-    # 6. CBIC GST check on Exchange / New Sale
+    # 6. Configurable GST policy check on Exchange / New Sale
     if inp.transaction_type in ("NEW_JEWELLERY_SALE", "EXCHANGE") and inp.taxable_value_inr > 0:
         checks_run += 1
-        expected_gst = (inp.taxable_value_inr * Decimal("0.03")).quantize(Decimal("0.01"))
-        if abs(expected_gst - inp.gst_total_inr) > Decimal("1.00"):
+        expected_gst = (inp.taxable_value_inr * eff_gst_rate).quantize(Decimal("0.01"))
+        gst_pct_label = (eff_gst_rate * Decimal("100")).normalize()
+        if abs(expected_gst - inp.gst_total_inr) > eff_gst_tol:
             findings.append(
                 FairnessFinding(
                     code="GST_CALCULATION_MISMATCH",
-                    category="Tax Compliance (CBIC)",
+                    category=f"Tax Policy ({eff_policy_ver})",
                     declared_value=f"GST ₹{inp.gst_total_inr} on taxable ₹{inp.taxable_value_inr}",
-                    relevant_reference="3% GST on full taxable value of new jewellery (before deducting exchange credit)",
-                    source="CBIC GST Guidelines on Gold Jewellery & Exchanges",
-                    customer_impact="GST amount does not match 3% of declared taxable value.",
+                    relevant_reference=f"{gst_pct_label}% GST on full taxable value of new jewellery (before deducting exchange credit)",
+                    source=f"Jewelers Promise GST Policy ({eff_policy_ver})",
+                    customer_impact=f"GST amount does not match {gst_pct_label}% of declared taxable value.",
                     risk_indicator="HIGH",
-                    explanation="Computed GST deviates from 3% of the new jewellery taxable value.",
+                    explanation=f"Computed GST deviates from {gst_pct_label}% of the new jewellery taxable value.",
                     recommended_follow_up="Verify whether GST was calculated on full new jewellery value prior to exchange credit deduction.",
                 )
             )

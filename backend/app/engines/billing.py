@@ -1,30 +1,25 @@
 """
-New Jewellery Billing & CBIC GST Engine (Decimal arithmetic ONLY).
+New Jewellery Billing & Configurable GST Policy Engine (Decimal arithmetic ONLY).
 
-Official CBIC GST Rules implemented:
+GST Policy (versioned, configurable; default policy v1, pending accountant/CBIC review):
 1. Standard New Jewellery Sale & Old Gold Exchange:
-   - Outward supply of new gold jewellery attracts 3% GST (1.5% CGST + 1.5% SGST for intra-state,
-     or 3% IGST for inter-state) on the FULL taxable transaction value (metal value + making charges
-     + other taxable charges).
+   - Outward supply of new gold jewellery attracts configured GST (default 3%: 1.5% CGST + 1.5% SGST
+     for intra-state, or 3% IGST for inter-state) on the FULL taxable transaction value (metal value +
+     making charges + other taxable charges).
    - Old gold exchanged by a consumer acts as consideration in kind; its agreed valuation is deducted
-     AFTER calculating 3% GST on the full new jewellery value. GST is NEVER silently calculated only
-     on the post-exchange net balance.
-2. Second-hand Jewellery Margin Scheme (CGST Rule 32(5), Notification No. 10/2017-Central Tax Rate):
+     AFTER calculating GST on the full new jewellery value.
+2. Second-hand Jewellery Margin Scheme (Rule 32(5) mode):
    - Applies ONLY when old jewellery is resold as-is (or after minor cleaning/polishing without melting
      into new jewellery) and no ITC was availed on purchase.
-   - Taxable margin = max(0, Selling Price - Purchase Price); 3% GST applies on the margin.
+   - Taxable margin = max(0, Selling Price - Purchase Price); configured GST applies on the margin.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
+from app.core.config import get_settings
 from app.engines.old_gold_valuation import quantize_money, quantize_weight
-
-
-GST_RATE_TOTAL = Decimal("0.03")  # 3% standard GST on gold jewellery in India
-CGST_HALF = Decimal("0.015")      # 1.5% CGST
-SGST_HALF = Decimal("0.015")      # 1.5% SGST
 
 
 class NewJewelleryBillingInput(BaseModel):
@@ -40,7 +35,7 @@ class NewJewelleryBillingInput(BaseModel):
     exchange_credit_inr: Decimal = Field(
         default=Decimal("0"),
         ge=Decimal("0"),
-        description="Separate old-gold valuation credit applied AFTER GST per CBIC rules",
+        description="Separate old-gold valuation credit applied AFTER GST per configured tax policy",
     )
     supply_scope: Literal["INTRA_STATE", "INTER_STATE"] = "INTRA_STATE"
     billing_mode: Literal["STANDARD_NEW_JEWELLERY", "SECOND_HAND_MARGIN_RULE_32_5"] = (
@@ -83,11 +78,26 @@ class NewJewelleryBillingResult(BaseModel):
     gross_invoice_total_inr: Decimal
     exchange_credit_inr: Decimal
     final_payable_amount_inr: Decimal
+    gst_policy_version: str
     gst_rule_note: str
     calculation_steps: List[str]
 
 
-def calculate_new_jewellery_billing(payload: NewJewelleryBillingInput) -> NewJewelleryBillingResult:
+def calculate_new_jewellery_billing(
+    payload: NewJewelleryBillingInput,
+    gst_rate_total: Optional[Decimal] = None,
+    cgst_rate: Optional[Decimal] = None,
+    sgst_rate: Optional[Decimal] = None,
+    gst_policy_version: Optional[str] = None,
+) -> NewJewelleryBillingResult:
+    settings = get_settings()
+    eff_gst_total = gst_rate_total if gst_rate_total is not None else settings.gst_rate_total
+    eff_cgst = cgst_rate if cgst_rate is not None else settings.cgst_rate
+    eff_sgst = sgst_rate if sgst_rate is not None else settings.sgst_rate
+    eff_policy_version = gst_policy_version or settings.gst_policy_version
+    gst_pct_label = (eff_gst_total * Decimal("100")).normalize()
+    cgst_pct_label = (eff_cgst * Decimal("100")).normalize()
+    sgst_pct_label = (eff_sgst * Decimal("100")).normalize()
     weight_g = quantize_weight(payload.gold_weight_g)
     rate_inr = quantize_money(payload.applicable_rate_per_gram)
     gold_value = quantize_money(weight_g * rate_inr)
@@ -109,29 +119,28 @@ def calculate_new_jewellery_billing(payload: NewJewelleryBillingInput) -> NewJew
     if payload.billing_mode == "STANDARD_NEW_JEWELLERY":
         taxable_value = gross_pre_tax_price
         gst_rule_note = (
-            "CBIC Rule: 3% GST (1.5% CGST + 1.5% SGST intra-state, or 3% IGST inter-state) "
-            "is levied on the FULL transaction value of new jewellery (gold + making + other charges). "
-            "Old-gold exchange credit is deducted AFTER GST as consideration in kind."
+            f"GST ({eff_policy_version}): {gst_pct_label}% GST ({cgst_pct_label}% CGST + {sgst_pct_label}% SGST intra-state, "
+            f"or {gst_pct_label}% IGST inter-state) is levied on the FULL transaction value of new jewellery "
+            "(gold + making + other charges). Old-gold exchange credit is deducted AFTER GST as consideration in kind."
         )
     else:
         purchase_cost = quantize_money(payload.original_purchase_cost_for_margin_inr or Decimal("0"))
         margin = gross_pre_tax_price - purchase_cost
         taxable_value = quantize_money(margin) if margin > Decimal("0") else Decimal("0.00")
         gst_rule_note = (
-            "CGST Rule 32(5) Margin Scheme (Notification No. 10/2017): Applicable ONLY to second-hand "
-            "jewellery resold as-is without melting, where no ITC was availed. 3% GST applies on positive margin "
-            "(Selling Price - Purchase Price)."
+            f"Margin Scheme ({eff_policy_version}): Applicable ONLY to second-hand jewellery resold as-is without melting, "
+            f"where no ITC was availed. {gst_pct_label}% GST applies on positive margin (Selling Price - Purchase Price)."
         )
 
     if payload.supply_scope == "INTRA_STATE":
-        cgst = quantize_money(taxable_value * CGST_HALF)
-        sgst = quantize_money(taxable_value * SGST_HALF)
+        cgst = quantize_money(taxable_value * eff_cgst)
+        sgst = quantize_money(taxable_value * eff_sgst)
         igst = Decimal("0.00")
         total_gst = quantize_money(cgst + sgst)
     else:
         cgst = Decimal("0.00")
         sgst = Decimal("0.00")
-        igst = quantize_money(taxable_value * GST_RATE_TOTAL)
+        igst = quantize_money(taxable_value * eff_gst_total)
         total_gst = igst
 
     gross_invoice = quantize_money(gross_pre_tax_price + total_gst)
@@ -143,7 +152,7 @@ def calculate_new_jewellery_billing(payload: NewJewelleryBillingInput) -> NewJew
         f"1. Gold value = {weight_g} g × ₹{rate_inr}/g ({payload.purity_karat}, {payload.rate_status}) = ₹{gold_value}.",
         f"2. Making charges ({payload.making_charge_type}) = ₹{making_charges}; Other disclosed charges = ₹{other_charges}.",
         f"3. Pre-tax jewellery price = ₹{gross_pre_tax_price}; Taxable value = ₹{taxable_value}.",
-        f"4. GST (3% {payload.supply_scope}): CGST ₹{cgst} + SGST ₹{sgst} + IGST ₹{igst} = ₹{total_gst}.",
+        f"4. GST ({gst_pct_label}% {payload.supply_scope}, {eff_policy_version}): CGST ₹{cgst} + SGST ₹{sgst} + IGST ₹{igst} = ₹{total_gst}.",
         f"5. Gross invoice total = ₹{gross_invoice}.",
         f"6. Less separate old-gold exchange credit (consideration in kind) = -₹{exchange_credit}.",
         f"7. Final net settlement = ₹{final_payable}"
@@ -169,6 +178,7 @@ def calculate_new_jewellery_billing(payload: NewJewelleryBillingInput) -> NewJew
         gross_invoice_total_inr=gross_invoice,
         exchange_credit_inr=exchange_credit,
         final_payable_amount_inr=final_payable,
+        gst_policy_version=eff_policy_version,
         gst_rule_note=gst_rule_note,
         calculation_steps=steps,
     )

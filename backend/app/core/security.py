@@ -19,13 +19,16 @@ from app.core.config import get_settings
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+VALID_ROLES = ("owner", "manager", "staff", "karigar", "customer", "auditor")
+
+
 @dataclass
 class AuthPrincipal:
     user_id: str
     email: str
     full_name: str
     store_id: str
-    role: str  # owner | manager | staff | auditor
+    role: str  # owner | manager | staff | karigar | customer | auditor
     auth_mode: str  # SUPABASE_JWT | DEMO_SIGNED_TOKEN
 
 
@@ -66,6 +69,11 @@ def issue_signed_demo_token(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Demo login is disabled when DEMO_MODE=false.",
+        )
+    if role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid role '{role}'. Allowed: {VALID_ROLES}",
         )
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
     now = int(time.time())
