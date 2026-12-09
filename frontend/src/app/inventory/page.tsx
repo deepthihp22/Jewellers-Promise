@@ -82,7 +82,7 @@ export default function AtelierInventoryPage() {
     <div className="space-y-8">
       <section className="hairline-b flex flex-wrap items-end justify-between gap-4 pb-5">
         <div>
-          <div className="eyebrow mb-2 text-[#9a7b3e]">ATELIER INVENTORY · MODULE G</div>
+          <div className="eyebrow mb-2 text-[#9a7b3e]">ATELIER INVENTORY · MODULE C</div>
           <h1 className="font-editorial text-[34px] font-semibold tracking-[-0.02em] md:text-[42px]">
             Custody &amp; Provenance Register.
           </h1>

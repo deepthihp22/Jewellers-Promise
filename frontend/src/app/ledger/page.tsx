@@ -18,7 +18,7 @@ export default function TrustLedgerPage() {
     <div className="space-y-8">
       <section className="hairline-b flex flex-wrap items-end justify-between gap-4 pb-5">
         <div>
-          <div className="eyebrow mb-2 text-[#9a7b3e]">TRUST LEDGER · MODULE F</div>
+          <div className="eyebrow mb-2 text-[#9a7b3e]">TRUST LEDGER · MODULE D</div>
           <h1 className="font-editorial text-[34px] font-semibold tracking-[-0.02em] md:text-[42px]">
             Cryptographic Hash-Chain Ledger.
           </h1>

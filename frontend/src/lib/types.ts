@@ -64,6 +64,59 @@ export interface JobEvent {
   created_at: string;
 }
 
+export type ThreeLockStatus = 'PASS' | 'WARNING' | 'FAIL';
+
+export interface LockVerificationResult {
+  lock_name: 'Shape Lock' | 'Volume Lock' | 'Metal Lock';
+  result_label: string;
+  measured_value: string;
+  expected_value: string;
+  tolerance: string;
+  status: ThreeLockStatus;
+  explanation: string;
+  score_pct: number;
+}
+
+export interface DeviationSummary {
+  min_deviation_mm: number;
+  max_deviation_mm: number;
+  mean_abs_deviation_mm: number;
+  rms_deviation_mm: number;
+  within_tolerance_pct: number;
+  missing_material_pct: number;
+  excess_material_pct: number;
+  tolerance_mm: number;
+}
+
+export interface MeshModelMetadata {
+  file_name: string;
+  format: 'STL' | 'OBJ' | 'PROCEDURAL_DEMO';
+  source_kind: 'CAD_DESIGN' | 'ACTUAL_SCAN' | 'SIMULATED_DEMO';
+  dimensions_mm: { x: number; y: number; z: number };
+  volume_cm3: number;
+  vertex_count: number;
+  triangle_count: number;
+  uploaded_at: string;
+}
+
+export interface DigitalTwinInspection {
+  inspection_id: string;
+  job_id: string;
+  job_code: string;
+  cad_model: MeshModelMetadata;
+  as_made_model: MeshModelMetadata;
+  deviation: DeviationSummary;
+  shape_lock: LockVerificationResult;
+  volume_lock: LockVerificationResult;
+  metal_lock: LockVerificationResult;
+  overall_status: ThreeLockStatus;
+  engine_source: 'BACKEND_API' | 'LOCAL_ENGINE';
+  inspected_at: string;
+  report_hash: string;
+  confirmed_by?: string;
+  confirmed_at?: string;
+}
+
 export interface KarigarJobCard {
   id: string;
   job_code: string;
@@ -87,6 +140,7 @@ export interface KarigarJobCard {
   settlement_note: string | null;
   is_demo: boolean;
   events: JobEvent[];
+  digital_twin_inspection?: DigitalTwinInspection | null;
 }
 
 export type InventoryLifecycle = 'IN_STOCK' | 'AT_KARIGAR' | 'UNDER_REPAIR' | 'SOLD' | 'MELTED';

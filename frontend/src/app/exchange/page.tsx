@@ -191,7 +191,7 @@ export default function GoldExchangeStudioPage() {
   return (
     <div className="space-y-8">
       <section className="hairline-b pb-5">
-        <div className="eyebrow mb-2 text-[#9a7b3e]">GOLD EXCHANGE STUDIO · MODULE B</div>
+        <div className="eyebrow mb-2 text-[#9a7b3e]">GOLD EXCHANGE STUDIO · MODULE A</div>
         <h1 className="font-editorial text-[34px] font-semibold tracking-[-0.02em] md:text-[42px]">
           Valuation in Full View.
         </h1>

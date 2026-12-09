@@ -23,7 +23,7 @@ export default function BusinessReportingPage() {
     <div className="space-y-8">
       <section className="hairline-b flex flex-wrap items-end justify-between gap-4 pb-5">
         <div>
-          <div className="eyebrow mb-2 text-[#9a7b3e]">BUSINESS REPORTING · MODULE I</div>
+          <div className="eyebrow mb-2 text-[#9a7b3e]">BUSINESS REPORTING · MODULE G</div>
           <h1 className="font-editorial text-[34px] font-semibold tracking-[-0.02em] md:text-[42px]">
             Archival Statements &amp; Performance.
           </h1>

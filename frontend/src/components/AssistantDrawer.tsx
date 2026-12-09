@@ -80,7 +80,7 @@ export default function AssistantDrawer({ apiConnected }: { apiConnected: boolea
             <BookOpen size={16} className="text-[#9a7b3e]" />
             <div>
               <div className="font-editorial text-[18px] font-semibold leading-none">Business Assistant</div>
-              <div className="eyebrow mt-1">RECORD EXPLANATION UTILITY</div>
+              <div className="eyebrow mt-1">RECORD EXPLANATION UTILITY · MODULE F</div>
             </div>
           </div>
           <button
