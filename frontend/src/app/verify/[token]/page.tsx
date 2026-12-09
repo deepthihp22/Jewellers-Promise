@@ -37,7 +37,7 @@ export default function PublicVerificationPage() {
             </div>
             <div>
               <div className="font-editorial text-[19px] font-semibold leading-none">Jewellers Promise</div>
-              <div className="eyebrow mt-1">PUBLIC RECEIPT VERIFICATION</div>
+              <div className="eyebrow mt-1">PUBLIC RECEIPT VERIFICATION · MODULE E</div>
             </div>
           </Link>
           <Pill tone={isRemoteValid ? 'forest' : isDemoValid ? 'gold' : 'oxblood'}>

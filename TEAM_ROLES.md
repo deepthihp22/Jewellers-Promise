@@ -36,12 +36,11 @@ This project is built collaboratively across dedicated feature branches (`featur
   - Implement `transaction_sessions` token generation/hashing/revocation and `certificates` verification.
   - Expose `/api/v1/ledger/*` and rate-limited public `GET /api/v1/verify/{token}`.
 
-### 5. AI Assistant Developer (`feature/ai-assistant`)
-- **Scope**: `backend/app/services/ai_assistant.py`, `backend/app/routers/assistant.py`.
+### 5. Deterministic Explainers Developer (`feature/explainers`)
+- **Scope**: `backend/app/services/explainers.py`, `backend/app/routers/explainers.py`.
 - **Responsibilities**:
-  - Integrate Lyzr Agent Studio (`LYZR_API_KEY`, `LYZR_API_URL`) and optional Gemini fallback (`GEMINI_API_KEY`) strictly server-side.
-  - Ground every answer in actual database records retrieved for the authenticated store.
-  - Support English and Kannada explanations; return a clear `CONFIGURATION_REQUIRED` status when credentials are missing.
+  - Implement deterministic, template-based explanations grounded strictly in persisted database records for the authenticated store.
+  - Support English and Kannada explanations via static translation files (no external LLM calls).
 
 ### 6. Integration Owner (Project Lead)
 - Reviews cross-module PRs, approves changes to `API_CONTRACT.md`, `DATABASE_SCHEMA.md`, `.env.example`, and `COMPONENT_OWNERSHIP.md`, and coordinates merges into `main`.

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { ArrowRight, AlertTriangle, CheckCircle2, Clock, Hammer, QrCode, Repeat2, ShieldCheck } from 'lucide-react';
+import { ArrowRight, AlertTriangle, Box, CheckCircle2, Clock, Hammer, QrCode, Repeat2, ShieldCheck } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
@@ -34,12 +34,37 @@ export default function RoyalCommandCentrePage() {
 
   return (
     <div className="space-y-8">
+      {/* Flagship 3D Digital Twin Hero Card */}
+      <section className="rounded-xl border border-[#243454] bg-gradient-to-br from-[#080f1e] via-[#0c162b] to-[#13213e] p-6 text-white shadow-xl">
+        <div className="flex flex-wrap items-center justify-between gap-6">
+          <div className="max-w-2xl">
+            <div className="mono text-[10px] uppercase tracking-[0.22em] text-[#d4af37]">
+              TOLATWIN FLAGSHIP · 3D CAD-TO-AS-MADE VERIFICATION
+            </div>
+            <h2 className="mt-1.5 font-editorial text-2xl font-semibold tracking-tight text-white md:text-3xl">
+              TOLATWIN — <span className="text-[#d4af37]">3D Jewellery Digital Twin</span>
+            </h2>
+            <p className="mt-1.5 text-[13px] leading-relaxed text-slate-300">
+              Compare Original CAD Designs against As-Made ornaments in interactive 3D, inspect signed deviation heatmaps, and run Three-Lock (Shape, Volume, Metal) verification linked directly to karigar job cards.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5">
+            <Link
+              href="/digital-twin"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#d4af37] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#080e1c] shadow-lg transition hover:bg-[#e5c453]"
+            >
+              <Box size={15} /> Launch 3D Digital Twin <ArrowRight size={14} />
+            </Link>
+          </div>
+        </div>
+      </section>
+
       {/* Editorial Masthead */}
       <section className="hairline-b pb-6">
         <div className="flex flex-wrap items-end justify-between gap-6">
           <div className="max-w-2xl">
             <div className="eyebrow mb-2 text-[#9a7b3e]">
-              THE ROYAL COMMAND CENTRE · ARCHIVAL LEDGER &amp; OPERATIONS
+              THE ROYAL COMMAND CENTRE · MODULE G · DASHBOARD &amp; ANALYTICS
             </div>
             <h1 className="font-editorial text-[36px] font-semibold leading-[1.08] tracking-[-0.02em] md:text-[46px]">
               Heritage Preserved. <span className="italic text-[#6b2737]">Trust Perfected.</span>

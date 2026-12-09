@@ -2,10 +2,15 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import sys
+from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
+from app.engines.three_lock import ThreeLockInspectInput, evaluate_three_lock
 
 app = FastAPI(title="Jewellers Promise API", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
@@ -66,3 +71,14 @@ def verify_ledger():
         if record["previous_hash"]!=previous or record["hash"]!=expected: return {"valid":False,"invalid_sequence":i+1}
         previous=record["hash"]
     return {"valid":True,"records":len(ledger)}
+
+
+@app.get("/api/v1/health")
+def health_v1():
+    return health()
+
+
+@app.post("/api/digital-twin/inspect")
+@app.post("/api/v1/digital-twin/inspect")
+def digital_twin_inspect(data: ThreeLockInspectInput):
+    return evaluate_three_lock(data)

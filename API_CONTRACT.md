@@ -26,7 +26,7 @@ All endpoints return structured JSON directly or wrapped consistently:
 ## 2. Health & Authentication
 
 ### `GET /api/v1/health` (Public)
-Returns service status, DB mode (`sqlite` | `supabase`), and integration readiness flags (`lyzr_configured`, `gemini_configured`, `demo_mode`).
+Returns service status, DB mode (`sqlite` | `supabase`), `demo_mode`, and `gst_policy_version`.
 
 ### `POST /api/v1/auth/demo-login` (Public when `DEMO_MODE=true`)
 - **Request**: `{ "email": "meena@jewellerspromise.demo", "role": "owner", "store_id": "..." }` (allowed roles: `owner`, `manager`, `staff`, `karigar`, `customer`, `auditor`).
@@ -176,12 +176,11 @@ Hashes `token` → looks up `transaction_sessions` → verifies `certificates` S
 
 ---
 
-## 9. Module F — AI Business Assistant (`/assistant`)
-
-### `POST /api/v1/assistant/chat` (Authenticated)
-- **Request**: `{ "question": "Explain why 1380 INR was deducted", "language": "en", "transaction_id": "...", "job_id": null }` (`language`: `"en"` | `"kn"`).
-- **Response (`200`)** when configured: `{ "status": "OK", "provider": "LYZR_CLOUD | GEMINI_CLOUD", "answer": "...", "grounded_records": ["TXN-..."], "disclaimer": "AI explanation only; authoritative totals are computed deterministically." }`
-- **Response (`200`)** when credentials missing: `{ "status": "CONFIGURATION_REQUIRED", "provider": "NONE", "answer": "AI assistant is not configured on this server. Set LYZR_API_KEY or GEMINI_API_KEY.", "grounded_records": [] }`
+## 9. Module F — Deterministic Record Explainers (`/explain`, `/compliance`)
+*(Scheduled for Phase 5; no LLM calls.)*
+- `POST /api/v1/explain/exchange/{id}` — Deterministic line-by-line exchange explanation (`en` | `kn`).
+- `POST /api/v1/explain/job/{id}` — Deterministic karigar job reconciliation explanation (`en` | `kn`).
+- `GET /api/v1/compliance/help?q=` — Static, versioned HUID/compliance policy lookup.
 
 ---
 

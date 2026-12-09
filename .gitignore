@@ -10,24 +10,28 @@ venv/
 env/
 
 # Next.js
+.next/
 frontend/.next/
 frontend/out/
 frontend/build/
+out/
 
-# Local Data & Uploads (never commit runtime DB or secrets)
+# Local Data, Uploads & Keys (never commit runtime DB or secrets)
 backend/data/
 backend/uploads/
 *.db
+*.sqlite
 *.sqlite3
-
-# Environment & Secrets
-.env
-.env.local
-.env.*.local
-backend/.env
-frontend/.env.local
+*.priv
 *.pem
 *.key
+keys/
+
+# Environment & Secrets
+.env*
+!.env.example
+backend/.env
+frontend/.env.local
 
 # Testing & Logs
 .pytest_cache/

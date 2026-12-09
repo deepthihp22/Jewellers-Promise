@@ -38,22 +38,22 @@ export default function AssistantDrawer({ apiConnected }: { apiConnected: boolea
     let replyText = '';
     if (!apiConnected) {
       if (language === 'kn') {
-        replyText = 'ಸೂಚನೆ (Configuration Required): Lyzr / Gemini ಸೇವೆ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ. ದಾಖಲಾದ ಮಾಹಿತಿ: ';
+        replyText = 'ಪೂರ್ವವೀಕ್ಷಣೆ ಮೋಡ್ (Deterministic Explainer): ದಾಖಲಾದ ಮಾಹಿತಿ: ';
         if (matchedReceipt) {
           replyText += `${matchedReceipt.transaction_code} — ನಿವ್ವಳ ತೂಕ ${matchedReceipt.net_gold_weight_g.toFixed(3)} g, ಕಡಿತಗಳು ${formatINR(matchedReceipt.deductions_total_inr, 2)}, ಅಂತಿಮ ಮೊತ್ತ ${formatINR(matchedReceipt.net_settlement_inr, 2)}.`;
         } else if (matchedJob) {
           replyText += `${matchedJob.job_code} (${matchedJob.karigar_name}) — ನೀಡಿದ ಚಿನ್ನ ${matchedJob.issued_gold_g.toFixed(3)} g, ವ್ಯತ್ಯಾಸ ${(matchedJob.signed_variance_g ?? 0).toFixed(3)} g.`;
         } else {
-          replyText += 'ಬ್ಯಾಕೆಂಡ್ AI ಕೀ (LYZR_API_KEY / GEMINI_API_KEY) ಕಾನ್ಫಿಗರ್ ಮಾಡಿದ ನಂತರ ಪೂರ್ಣ ವಿವರಣೆ ಲಭ್ಯವಾಗುತ್ತದೆ.';
+          replyText += 'ಬ್ಯಾಕೆಂಡ್ ಸಂಪರ್ಕಗೊಂಡ ನಂತರ ವಿವರವಾದ ದಾಖಲೆ ವಿವರಣೆ ಲಭ್ಯವಾಗುತ್ತದೆ.';
         }
       } else {
-        replyText = 'Configuration Required: Backend Lyzr / Gemini credentials are not active in this preview. Recorded figures for the selected entry: ';
+        replyText = 'Deterministic Explainer Preview (backend offline): Recorded figures for the selected entry: ';
         if (matchedReceipt) {
           replyText += `${matchedReceipt.transaction_code} records ${matchedReceipt.net_gold_weight_g.toFixed(3)} g net gold at ${(matchedReceipt.tested_purity_fraction * 100).toFixed(1)}% tested purity, ${formatINR(matchedReceipt.deductions_total_inr, 2)} in disclosed deductions, and ${formatINR(matchedReceipt.net_settlement_inr, 2)} net settlement.`;
         } else if (matchedJob) {
           replyText += `${matchedJob.job_code} (${matchedJob.karigar_name}) issued ${matchedJob.issued_gold_g.toFixed(3)} g, currently ${matchedJob.status}, with signed variance ${(matchedJob.signed_variance_g ?? 0).toFixed(3)} g.`;
         } else {
-          replyText += 'Configure LYZR_API_KEY or GEMINI_API_KEY on the FastAPI backend to enable live narrative explanations.';
+          replyText += 'Connect the FastAPI backend to load deterministic record explanations.';
         }
       }
     }
@@ -80,7 +80,7 @@ export default function AssistantDrawer({ apiConnected }: { apiConnected: boolea
             <BookOpen size={16} className="text-[#9a7b3e]" />
             <div>
               <div className="font-editorial text-[18px] font-semibold leading-none">Business Assistant</div>
-              <div className="eyebrow mt-1">RECORD EXPLANATION UTILITY</div>
+              <div className="eyebrow mt-1">RECORD EXPLANATION UTILITY · MODULE F</div>
             </div>
           </div>
           <button
@@ -96,8 +96,7 @@ export default function AssistantDrawer({ apiConnected }: { apiConnected: boolea
           <div className="flex items-start gap-2 text-[11px] leading-relaxed text-[#614e2a]">
             <AlertCircle size={14} className="mt-0.5 shrink-0" />
             <span>
-              <b>Configuration Required:</b> Server-side <code>LYZR_API_KEY</code> is not connected. Responses quote
-              exact session records only.
+              <b>Deterministic Record Explainer:</b> Responses quote exact recorded values only (no LLM).
             </span>
           </div>
         </div>

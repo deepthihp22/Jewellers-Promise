@@ -8,6 +8,7 @@ import {
   Award,
   Bell,
   BookOpen,
+  Box,
   Boxes,
   FileBarChart2,
   Hammer,
@@ -35,6 +36,7 @@ interface NavItem {
 }
 
 const PRIMARY_NAV: NavItem[] = [
+  { href: '/digital-twin', label: '3D Digital Twin', icon: Box, roles: ['owner', 'manager', 'staff', 'karigar', 'auditor'] },
   { href: '/', label: 'Overview', icon: LayoutGrid, roles: ['owner', 'manager', 'staff', 'auditor'] },
   { href: '/exchange', label: 'Gold Exchange', icon: Repeat2, roles: ['owner', 'manager', 'staff'] },
   { href: '/jobs', label: 'Karigar Works', icon: Hammer, roles: ['owner', 'manager', 'staff', 'karigar', 'auditor'] },
@@ -83,9 +85,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div>
               <div className="font-editorial text-[20px] font-semibold tracking-[-0.02em] text-[#1c1a17] leading-none">
-                Jewellers Promise
+                TolaTwin
               </div>
-              <div className="eyebrow mt-1 text-[#9a7b3e]">THE ROYAL ATELIER</div>
+              <div className="eyebrow mt-1 text-[#9a7b3e]">3D JEWELLERY DIGITAL TWIN</div>
             </div>
           </div>
         </Link>

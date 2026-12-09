@@ -126,17 +126,30 @@ class OldGoldValuationResult(BaseModel):
     net_gold_weight_g: Decimal
     tested_purity_fraction: Decimal
     tested_purity_percent: Decimal
+    purity_conversion_rule: str
     hallmark_claimed_karat: Optional[str]
     fine_gold_content_g: Decimal
     applicable_rate_per_gram_inr: Decimal
     rate_status: str
     indicative_gold_value_inr: Decimal
     deductions: List[ComputedDeduction]
-    total_deductions_inr: Decimal
+    deductions_total_inr: Decimal
     other_disclosed_charges_inr: Decimal
-    final_payout_inr: Decimal
+    net_exchange_value_inr: Decimal
     rounding_rule: str = "ROUND_HALF_UP (2 decimal places INR, 4 decimal places grams/purity)"
-    formula_steps: List[str]
+    calculation_steps: List[str]
+
+    @property
+    def total_deductions_inr(self) -> Decimal:
+        return self.deductions_total_inr
+
+    @property
+    def final_payout_inr(self) -> Decimal:
+        return self.net_exchange_value_inr
+
+    @property
+    def formula_steps(self) -> List[str]:
+        return self.calculation_steps
 
 
 def normalize_purity_fraction(value: Decimal, fmt: str) -> Decimal:
@@ -173,6 +186,12 @@ def calculate_old_gold_valuation(payload: OldGoldValuationInput) -> OldGoldValua
 
     purity_frac = normalize_purity_fraction(payload.tested_purity_value, payload.tested_purity_format)
     purity_pct = (purity_frac * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    conversion_rule_map = {
+        "FRACTION": "FRACTION (direct)",
+        "PERCENT": "PERCENT (value / 100)",
+        "MILLE": "MILLE (value / 1000)",
+    }
+    conversion_rule = conversion_rule_map[payload.tested_purity_format]
 
     fine_gold_g = quantize_weight(net_g * purity_frac)
     rate_inr = quantize_money(payload.applicable_rate_per_gram)
@@ -235,14 +254,15 @@ def calculate_old_gold_valuation(payload: OldGoldValuationInput) -> OldGoldValua
         net_gold_weight_g=net_g,
         tested_purity_fraction=purity_frac,
         tested_purity_percent=purity_pct,
+        purity_conversion_rule=conversion_rule,
         hallmark_claimed_karat=payload.hallmark_claimed_karat,
         fine_gold_content_g=fine_gold_g,
         applicable_rate_per_gram_inr=rate_inr,
         rate_status=payload.rate_status,
         indicative_gold_value_inr=indicative_value,
         deductions=computed_deductions,
-        total_deductions_inr=total_deductions,
+        deductions_total_inr=total_deductions,
         other_disclosed_charges_inr=other_charges,
-        final_payout_inr=final_payout,
-        formula_steps=steps,
+        net_exchange_value_inr=final_payout,
+        calculation_steps=steps,
     )

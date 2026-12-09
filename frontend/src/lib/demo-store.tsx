@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState } from 'react';
 import {
+  DigitalTwinInspection,
   ExchangeReceipt,
   HuidStatus,
   InventoryItem,
@@ -336,6 +337,11 @@ interface DemoStoreContextValue {
   confirmJobHandover: (jobId: string) => Promise<void>;
   recordJobReturn: (jobId: string, returnedPieceG: number, recoveredScrapG: number, processLossG: number) => Promise<void>;
   settleJob: (jobId: string, resolution: 'SETTLED' | 'DISPUTED', note: string) => Promise<void>;
+  saveDigitalTwinInspection: (
+    jobId: string,
+    inspection: DigitalTwinInspection,
+    confirmInspection?: boolean
+  ) => Promise<void>;
   inventory: InventoryItem[];
   addInventoryItem: (item: Omit<InventoryItem, 'id' | 'huid_status' | 'is_demo' | 'history'>) => Promise<InventoryItem>;
   updateInventoryStatus: (itemId: string, nextStatus: InventoryLifecycle, note: string) => Promise<void>;
@@ -589,6 +595,68 @@ export function DemoStoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const saveDigitalTwinInspection: DemoStoreContextValue['saveDigitalTwinInspection'] = async (
+    jobId,
+    inspection,
+    confirmInspection = false
+  ) => {
+    const now = new Date().toISOString();
+    let targetCode = '';
+    const enrichedInspection: DigitalTwinInspection = confirmInspection
+      ? {
+          ...inspection,
+          confirmed_by: role === 'karigar' ? 'Karigar Representative' : 'Meena Heritage Jewellers',
+          confirmed_at: now,
+        }
+      : inspection;
+
+    setJobs((prev) =>
+      prev.map((j) => {
+        if (j.id !== jobId) return j;
+        targetCode = j.job_code;
+        return {
+          ...j,
+          digital_twin_inspection: enrichedInspection,
+          events: [
+            ...j.events,
+            {
+              id: `evt-${Date.now()}`,
+              event_type: confirmInspection ? 'DIGITAL_TWIN_CONFIRMED' : 'THREE_LOCK_INSPECTION',
+              from_status: j.status,
+              to_status: j.status,
+              actor_name: role === 'karigar' ? j.karigar_name : 'Meena Jewellers',
+              actor_role: role,
+              note: confirmInspection
+                ? `3D Digital Twin inspection ${enrichedInspection.inspection_id} confirmed (${enrichedInspection.overall_status}).`
+                : `Three-Lock 3D inspection completed: Shape=${enrichedInspection.shape_lock.status}, Volume=${enrichedInspection.volume_lock.status}, Metal=${enrichedInspection.metal_lock.status}.`,
+              created_at: now,
+            },
+          ],
+        };
+      })
+    );
+
+    if (targetCode) {
+      await appendLedgerEvent(
+        confirmInspection ? 'DIGITAL_TWIN_CONFIRMED' : 'THREE_LOCK_INSPECTION',
+        'KARIGAR_JOB_CARD',
+        targetCode,
+        confirmInspection
+          ? `3D Digital Twin inspection ${enrichedInspection.inspection_id} confirmed for ${targetCode} (${enrichedInspection.overall_status})`
+          : `Three-Lock 3D inspection run for ${targetCode} (${enrichedInspection.overall_status})`,
+        {
+          job_code: targetCode,
+          inspection_id: enrichedInspection.inspection_id,
+          overall_status: enrichedInspection.overall_status,
+          shape_lock: enrichedInspection.shape_lock.status,
+          volume_lock: enrichedInspection.volume_lock.status,
+          metal_lock: enrichedInspection.metal_lock.status,
+          report_hash: enrichedInspection.report_hash,
+        }
+      );
+    }
+  };
+
   const addInventoryItem: DemoStoreContextValue['addInventoryItem'] = async (input) => {
     const check = validateHuidFormat(input.huid || '');
     const now = new Date().toISOString();
@@ -689,6 +757,7 @@ export function DemoStoreProvider({ children }: { children: React.ReactNode }) {
         confirmJobHandover,
         recordJobReturn,
         settleJob,
+        saveDigitalTwinInspection,
         inventory,
         addInventoryItem,
         updateInventoryStatus,

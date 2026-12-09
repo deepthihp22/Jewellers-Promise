@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Fingerprint, Hammer, Plus, Scale } from 'lucide-react';
+import Link from 'next/link';
+import { AlertTriangle, Box, CheckCircle2, Fingerprint, Hammer, Plus, Scale } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
 import { useDemoStore } from '@/lib/demo-store';
@@ -69,7 +70,7 @@ export default function KarigarWorksPage() {
     <div className="space-y-8">
       <section className="hairline-b flex flex-wrap items-end justify-between gap-4 pb-5">
         <div>
-          <div className="eyebrow mb-2 text-[#9a7b3e]">KARIGAR WORKS · CHAIN OF CUSTODY &amp; RECONCILIATION</div>
+          <div className="eyebrow mb-2 text-[#9a7b3e]">KARIGAR WORKS · MODULE B · CHAIN OF CUSTODY &amp; RECONCILIATION</div>
           <h1 className="font-editorial text-[34px] font-semibold tracking-[-0.02em] md:text-[42px]">
             A Record of Shared Responsibility.
           </h1>
@@ -176,6 +177,12 @@ export default function KarigarWorksPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" size="sm" asChild>
+                      <Link href={`/digital-twin?jobId=${j.id}`}>
+                        <Box size={13} /> 3D Digital Twin
+                        {j.digital_twin_inspection ? ` (${j.digital_twin_inspection.overall_status})` : ''}
+                      </Link>
+                    </Button>
                     {(j.status === 'DRAFT' || j.status === 'AWAITING_CONFIRMATION') && (
                       <Button variant="secondary" size="sm" onClick={() => void confirmJobHandover(j.id)}>
                         <Fingerprint size={13} /> Confirm Handover
