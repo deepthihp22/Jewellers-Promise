@@ -67,3 +67,9 @@
 - `evidence_assets`: Unified evidence storage with SHA-256, `capture_type`, `measurement_source`, `extracted_fields`, `confirmed`.
 - `audit_reports`: Deterministic explainer & audit reports (`explainer_id`, `input_hash`, `policy_version`, `provider='DETERMINISTIC_EXPLAINER'`, `output_json`).
 - `ledger_checkpoints`: Signed chain-head checkpoints (`sequence_no`, `record_hash`, `signature_b64`, `signing_key_id`).
+
+## 5. Phase 2 Karigar Hardening (Migration `004_karigar_phase2_hardening.sql`)
+- Extends `karigar_job_cards` with `inventory_item_id`, `issued_purity_fraction`, `issued_fine_gold_g`, `returned_purity_fraction`, `recovered_scrap_purity_fraction`, `gold_rate_per_gram_inr`, `tolerance_g`, `reconciliation_json`, `reconciliation_status`, `investigation_flag`, `settled_at`, `settled_by`.
+- Extends `job_confirmations` with `handover_type`, `handover_ref`, and `UNIQUE (job_card_id, handover_ref, party_role)` for replay prevention.
+- Adds `user_pins` (`pin_salt`, `pin_hash`, `failed_attempts`, `locked_until`) for PBKDF2-HMAC-SHA256 PIN verification.
+- Enforces **append-only triggers** (`BEFORE UPDATE` / `BEFORE DELETE`) on `job_card_events`, `material_events`, and `ledger_entries` in both SQLite and PostgreSQL.

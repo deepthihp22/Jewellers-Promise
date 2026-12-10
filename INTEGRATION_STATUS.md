@@ -1,7 +1,7 @@
 # INTEGRATION STATUS — Jewellers Promise / TolaTwin
 
-**Last Updated**: 2026-12-09  
-**Updated By**: Lead Engineer (Phase 1 — Backend Core on `feature/backend`)
+**Last Updated**: 2026-12-10
+**Updated By**: Engineering Team (Phase 2 — Karigar Job Work & Fine-Gold Reconciliation on `feature/karigar`)
 
 ---
 
@@ -10,19 +10,20 @@
 | Component | Status | Notes |
 | :--- | :--- | :--- |
 | **Phase 0 Audit & Hygiene** | **Done** | `docs/GAP_REPORT.md`, `legacy/`, `.gitignore`, `.env.example`, `CLAUDE.md`, `AGENTS.md`, `Makefile`, `scripts/dev.ps1`, CI, `Dockerfile`. |
-| **Lyzr / External AI Removal** | **Done** | All `LYZR_*` and external LLM/Gemini references removed; `agent_reports` renamed to `audit_reports` (`DEC-010`). |
-| **Phase 1 Backend Core (`feature/backend`)** | **Done** | `main.py`, `db/base.py`, `db/sqlite.py`, `db/supabase.py` (adapter skeleton), migrations `002` & `003`, `auth`, `rates`, `exchange`, `inventory`, `dashboard` routers, `ledger_stub.py`. |
-| **Contract & Policy Alignment** | **Done** | `old_gold_valuation.py` mapped to `API_CONTRACT.md` names (`DEC-009`); GST (`policy v1: pending accountant/CBIC review`) & fairness thresholds configurable (`DEC-011`). |
-| **`frontend/` (The Royal Atelier)** | **Phase 0 Clean** | `types.ts` & `AssistantDrawer.tsx` updated for Lyzr removal; full API integration scheduled for Phase 4. |
+| **Lyzr / External AI Removal** | **Done** | All `LYZR_*` and external LLM/Gemini references removed (including `google-genai` from `backend/requirements.txt`, `DEC-010`). |
+| **Phase 1 Backend Core (`feature/backend`)** | **Done** | `main.py`, `db/base.py`, `db/sqlite.py`, `db/supabase.py` (skeleton), migrations `002` & `003`, `auth`, `rates`, `exchange`, `inventory`, `dashboard` routers, `ledger_stub.py`. |
+| **Phase 2 Karigar Job Work (`feature/karigar`)** | **Done** | `fine_gold_reconciliation.py`, `services/job_cards.py`, `routers/jobs.py`, migration `004_karigar_phase2_hardening.sql`, append-only triggers, PBKDF2 dual-party PIN confirmation, live `frontend/src/app/jobs/page.tsx`. |
+| **Phase 3–5 Modules (Ledger, QR, Explainers)** | **Pending** | `ledger_stub.py` active; full hash-chain/Ed25519 ledger router, `/verify/{token}` backend, and deterministic explainers scheduled next. |
 
 ---
 
-## 2. Phase 1 Verification Gate Results
+## 2. Phase 2 Verification Gate Results
 
-- `cd backend && pytest -q` — **10 passed** in `0.69s` (temp SQLite DB per test, no network calls).
-- `cd frontend && .\node_modules\.bin\tsc.cmd --noEmit` — **Passed** (0 errors).
-- `cd frontend && .\node_modules\.bin\next.cmd lint` — **Passed** (`✔ No ESLint warnings or errors`).
-- `cd frontend && .\node_modules\.bin\next.cmd build` — **Pending/Verified in current turn**.
+- `cd backend && python -m pytest -v` — **26 passed** (10 Phase 1 + 16 Phase 2 tests, temp SQLite DB per test).
+- `cd frontend && npm run typecheck` — **Passed** (0 errors).
+- `cd frontend && npm run test` — **4 passed** (`jobs-api.test.ts` via Node test runner).
+- `cd frontend && npm run lint` — **Passed** (`✔ No ESLint warnings or errors`).
+- `cd frontend && npm run build` — **Passed** (production build verified).
 
 ---
 

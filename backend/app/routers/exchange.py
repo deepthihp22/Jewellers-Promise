@@ -1,7 +1,13 @@
 """Gold Exchange & Paired Billing router (/api/v1/exchange/*)."""
 
 import json
+import sqlite3
 from datetime import datetime, timezone
+
+try:
+    from psycopg.errors import UniqueViolation as PgUniqueViolation
+except ImportError:  # pragma: no cover
+    PgUniqueViolation = sqlite3.IntegrityError  # type: ignore[misc,assignment]
 from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
@@ -20,7 +26,8 @@ from app.engines.old_gold_valuation import (
     OldGoldValuationInput,
     calculate_old_gold_valuation,
 )
-from app.services.ledger_stub import get_ledger_service
+from app.services.ledger import LedgerService
+from app.services.ledger_stub import Phase1LedgerStub, get_ledger_service
 
 router = APIRouter(prefix="/exchange", tags=["Gold Exchange"])
 
@@ -292,45 +299,110 @@ def create_exchange_transaction(
         for d in val_result.deductions
     ]
 
-    saved_tx = repo.create_exchange_transaction(
-        transaction=tx_record,
-        item=old_item,
-        breakdown=old_breakdown,
-        deductions=deduction_rows,
-        new_jewellery_item=new_item_record,
-        new_jewellery_breakdown=new_bd_record,
-    )
+    ledger_svc = get_ledger_service()
+    if isinstance(ledger_svc, Phase1LedgerStub):
+        saved_tx = repo.create_exchange_transaction(
+            transaction=tx_record,
+            item=old_item,
+            breakdown=old_breakdown,
+            deductions=deduction_rows,
+            new_jewellery_item=new_item_record,
+            new_jewellery_breakdown=new_bd_record,
+        )
+        stub_res = ledger_svc.issue_exchange_certificate_and_qr(
+            store_id=principal.store_id,
+            transaction_id=tx_id,
+            canonical_payload={"transaction_code": tx_code, "net_settlement_inr": str(net_settlement)},
+            actor_id=principal.user_id,
+        )
+        response_payload = {
+            "transaction": saved_tx,
+            "breakdown": val_result.model_dump(mode="json"),
+            "paired_billing": paired_billing.model_dump(mode="json") if paired_billing else None,
+            "certificate": stub_res["certificate"],
+            "qr_verification": stub_res["qr_verification"],
+            "ledger_stub_reason": stub_res.get("stub_reason"),
+        }
+        repo.save_idempotency_record(
+            store_id=principal.store_id,
+            endpoint=endpoint,
+            idempotency_key=idem_key,
+            request_sha256=req_hash,
+            response_status=status.HTTP_201_CREATED,
+            response_body=response_payload,
+        )
+        return response_payload
 
-    ledger_stub = get_ledger_service().issue_exchange_certificate_and_qr(
+    cert_summary = {
+        "gross_weight_g": str(val_result.original_gross_weight_g),
+        "net_gold_weight_g": str(val_result.net_gold_weight_g),
+        "tested_purity_fraction": str(val_result.tested_purity_fraction),
+        "fine_gold_content_g": str(val_result.fine_gold_content_g),
+        "deductions_total_inr": str(val_result.deductions_total_inr),
+        "net_settlement_inr": str(net_settlement),
+    }
+    prepared = LedgerService.prepare_exchange_certificate_and_qr(
         store_id=principal.store_id,
         transaction_id=tx_id,
-        canonical_payload={"transaction_code": tx_code, "net_settlement_inr": str(net_settlement)},
+        transaction_code=tx_code,
+        net_settlement_inr=str(net_settlement),
+        summary=cert_summary,
         actor_id=principal.user_id,
     )
 
+    # Pre-assemble response body (transaction details hydrated after atomic commit)
     response_payload = {
-        "transaction": saved_tx,
+        "transaction": tx_record,
         "breakdown": val_result.model_dump(mode="json"),
         "paired_billing": paired_billing.model_dump(mode="json") if paired_billing else None,
-        "certificate": ledger_stub["certificate"],
-        "qr_verification": ledger_stub["qr_verification"],
-        "ledger_stub_reason": ledger_stub.get("stub_reason"),
+        "certificate": prepared["certificate"],
+        "qr_verification": prepared["qr_verification"],
+        "ledger_stub_reason": None,
     }
 
-    repo.save_idempotency_record(
-        store_id=principal.store_id,
-        endpoint=endpoint,
-        idempotency_key=idem_key,
-        request_sha256=req_hash,
-        response_status=status.HTTP_201_CREATED,
-        response_body=response_payload,
-    )
+    try:
+        bundle_res = repo.create_exchange_bundle_atomic(
+            transaction=tx_record,
+            item=old_item,
+            breakdown=old_breakdown,
+            deductions=deduction_rows,
+            new_jewellery_item=new_item_record,
+            new_jewellery_breakdown=new_bd_record,
+            signing_keys=prepared["signing_keys"],
+            certificate=prepared["certificate_row"],
+            session=prepared["session_row"],
+            ledger_builder=prepared["ledger_builder"],
+            idempotency_record={
+                "store_id": principal.store_id,
+                "endpoint": endpoint,
+                "idempotency_key": idem_key,
+                "request_sha256": req_hash,
+                "response_status": status.HTTP_201_CREATED,
+                "response_body": response_payload,
+            },
+        )
+    except (sqlite3.IntegrityError, PgUniqueViolation) as exc:
+        # Handle concurrent race on Idempotency-Key safely
+        raced = repo.get_idempotency_record(principal.store_id, endpoint, idem_key)
+        if raced:
+            if raced["request_sha256"] != req_hash:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency-Key was already used with a different request payload.",
+                ) from exc
+            return JSONResponse(
+                status_code=raced["response_status"],
+                content=raced["response_body"],
+            )
+        raise
+
+    response_payload["transaction"] = bundle_res["transaction"]
     return response_payload
 
 
 @router.get("/transactions")
 def list_exchange_transactions(
-    principal: AuthPrincipal = Depends(get_current_principal),
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "auditor")),
     repo: BaseRepository = Depends(get_repository),
 ):
     items = repo.list_exchange_transactions(principal.store_id)
@@ -344,7 +416,7 @@ def list_exchange_transactions(
 @router.get("/transactions/{transaction_id}")
 def get_exchange_transaction(
     transaction_id: str,
-    principal: AuthPrincipal = Depends(get_current_principal),
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "auditor")),
     repo: BaseRepository = Depends(get_repository),
 ):
     tx = repo.get_exchange_transaction(principal.store_id, transaction_id)

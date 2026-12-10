@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -30,6 +31,12 @@ SECURITY_MEANING_STATEMENT = (
 )
 
 
+def _canonical_json_default(obj: Any) -> str:
+    if isinstance(obj, Decimal):
+        return str(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 def canonical_json_bytes(payload: Dict[str, Any]) -> bytes:
     """Serialize payload deterministically to canonical UTF-8 JSON bytes."""
     serialized = json.dumps(
@@ -37,6 +44,7 @@ def canonical_json_bytes(payload: Dict[str, Any]) -> bytes:
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
+        default=_canonical_json_default,
     )
     return serialized.encode("utf-8")
 

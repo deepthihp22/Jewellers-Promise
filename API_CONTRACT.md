@@ -35,6 +35,10 @@ Returns service status, DB mode (`sqlite` | `supabase`), `demo_mode`, and `gst_p
 ### `GET /api/v1/auth/me` (Authenticated)
 - **Response (`200`)**: Current `AuthPrincipal` derived strictly from the verified JWT.
 
+### `POST /api/v1/auth/pin` (Authenticated)
+- **Request**: `{ "pin": "1234" }` (4–8 numeric digits).
+- **Response (`204`)**: Stores PBKDF2-HMAC-SHA256 salted hash in `user_pins`; never returns plaintext or hash.
+
 ---
 
 ## 3. Gold Rates (`/rates`)
@@ -99,21 +103,30 @@ Retrieves saved transactions and full itemized breakdowns.
 ## 5. Module B — Karigar Job Work (`/jobs`)
 
 ### `POST /api/v1/jobs` (`owner`, `manager`, `staff`)
-- **Request**: `{ "karigar_name": "Murugan S.", "karigar_id": null, "design_name": "Floral pendant · 22K", "purity_karat": "22K", "quantity": 1, "issued_gold_g": "20.0000", "expected_min_g": "18.2000", "expected_max_g": "18.8000", "wastage_allowance_g": "0.5000", "labour_rate_inr": "1200.00", "due_date": "2026-12-10" }`
-- **Response (`201`)**: `KarigarJobCard` (`status: "DRAFT"` or `"AWAITING_CONFIRMATION"`).
+- **Request**: `{ "karigar_name": "Murugan S.", "karigar_user_id": "...", "inventory_item_id": null, "design_name": "Floral pendant · 22K", "purity_karat": "22K", "quantity": 1, "issued_gold_g": "20.0000", "expected_min_g": "18.2000", "expected_max_g": "18.8000", "wastage_allowance_g": "0.5000", "labour_rate_inr": "1200.00", "due_date": "2026-12-10", "request_confirmation": true }`
+- **Response (`201`)**: `JobCard` (`status: "AWAITING_CONFIRMATION"` or `"DRAFT"`), atomically reserving `inventory_item_id` (`IN_STOCK → AT_KARIGAR`) if provided.
 
 ### `GET /api/v1/jobs` & `GET /api/v1/jobs/{id}` (Authenticated; `karigar` sees assigned jobs)
-Returns job card(s), reconciliation summary, and `events[]`.
+Supports `status`, `search`, `limit`, `offset`. Returns job card(s), `reconciliation` summary, `confirmations[]` (without PIN hashes), `material_events[]`, and `events[]`.
 
-### `POST /api/v1/jobs/{id}/handover-confirm` (`owner`, `manager`, `staff`, `karigar`)
-Transitions `DRAFT / AWAITING_CONFIRMATION → ISSUED` (or `IN_PROGRESS`), logs event, appends ledger record.
+### `POST /api/v1/jobs/{id}/confirmations` & `POST /api/v1/jobs/{id}/handover-confirm` (`owner`, `manager`, `staff`, `karigar`)
+- **Request**: `{ "pin": "1234", "handover_type": "ISSUE_HANDOVER", "handover_ref": "ISSUE", "note": "..." }`
+- Independently verifies the authenticated actor's own PBKDF2-hashed PIN (5-attempt / 15-min lockout). Transitions `AWAITING_CONFIRMATION → ISSUED` and records `ISSUE` `material_events` only once **both** `jeweller` and `karigar` have confirmed separately.
+
+### `POST /api/v1/jobs/{id}/intermediate-handover` (`owner`, `manager`, `staff`, `karigar`)
+- **Request**: `{ "stage_name": "Polishing", "alloy_weight_g": null, "note": "..." }` → transitions `ISSUED → IN_PROGRESS`.
 
 ### `POST /api/v1/jobs/{id}/return` (`owner`, `manager`, `staff`, `karigar`)
-Records `returned_piece_g`, `recovered_scrap_g`, `documented_process_loss_g`, runs `mass_conservation.py`, transitions to `RETURNED` or `RECONCILIATION`, and returns neutral signed variance (`unexplained_difference_g`, `investigation_flagged`, `neutral_note`).
+- **Request**: `{ "returned_piece_g": "18.1000", "returned_purity_fraction": "0.9160", "recovered_scrap_g": "1.5000", "recovered_scrap_purity_fraction": "0.9160", "documented_process_loss_g": "0.2000" }`
+- Atomically records `RETURN`, `SCRAP`, `LOSS` `material_events` and transitions to `RETURNED`.
 
-### `POST /api/v1/jobs/{id}/settle` (`owner`, `manager`, `karigar`)
+### `POST /api/v1/jobs/{id}/reconcile` (`owner`, `manager`, `staff`, `karigar`)
+- **Request**: `{ "gold_rate_per_gram_inr": "8650.00", "tolerance_g": "0.0500", "note": "..." }`
+- Runs `fine_gold_reconciliation.py` (`Decimal`), persists `reconciliation` + `audit_reports` (if `investigation_flag=true`), and transitions `RETURNED → RECONCILIATION`.
+
+### `POST /api/v1/jobs/{id}/settle` & `POST /api/v1/jobs/{id}/dispute` (`owner`, `manager`, `karigar`)
 - **Request**: `{ "resolution": "SETTLED | DISPUTED", "note": "..." }`
-- **Response (`200`)**: Updated `KarigarJobCard` + ledger entry.
+- Requires completed dual-party confirmation and reconciliation. Atomically transitions `RECONCILIATION → SETTLED | DISPUTED` and returns reserved inventory (`AT_KARIGAR → IN_STOCK`) on settlement.
 
 ---
 

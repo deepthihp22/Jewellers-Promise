@@ -114,14 +114,16 @@ def test_exchange_quote_paired_billing_and_idempotency(client: ASGISyncClient):
     no_key = client.post("/api/v1/exchange/transactions", headers=headers, json=tx_payload)
     assert no_key.status_code == 400
 
-    # Valid Idempotency-Key -> 201, certificate/qr null via Phase 1 stub
+    # Valid Idempotency-Key -> 201, signed Ed25519 certificate & hashed QR session via Phase 3 LedgerService
     idem_headers = {**headers, "Idempotency-Key": "idem-tx-001"}
     created = client.post("/api/v1/exchange/transactions", headers=idem_headers, json=tx_payload)
     assert created.status_code == 201
     c_data = created.json()
-    assert c_data["certificate"] is None
-    assert c_data["qr_verification"] is None
-    assert "Phase 3" in c_data["ledger_stub_reason"]
+    assert c_data["certificate"] is not None
+    assert c_data["certificate"]["certificate_code"].startswith("CERT-")
+    assert c_data["qr_verification"] is not None
+    assert c_data["qr_verification"]["verification_token"]
+    assert c_data["ledger_stub_reason"] is None
     tx_id = c_data["transaction"]["id"]
 
     # Replay with same key & payload returns identical result

@@ -14,8 +14,8 @@ def get_repository() -> BaseRepository:
     global _repo_instance
     if _repo_instance is None:
         settings = get_settings()
-        if settings.supabase_configured:
-            _repo_instance = SupabaseRepository()
+        if settings.postgres_configured or settings.supabase_configured:
+            _repo_instance = SupabaseRepository(dsn=settings.database_url or None)
         else:
             _repo_instance = SQLiteRepository()
             _repo_instance.initialize()
