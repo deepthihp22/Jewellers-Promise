@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -130,12 +131,15 @@ def decode_principal(token: str) -> AuthPrincipal:
             store_id = app_meta.get("store_id") or claims.get("store_id")
             if not store_id:
                 raise ValueError("Supabase JWT missing store_id claim.")
+            role = app_meta.get("role", "staff")
+            if role not in VALID_ROLES:
+                raise ValueError(f"Unsupported role '{role}' in JWT.")
             return AuthPrincipal(
                 user_id=claims["sub"],
                 email=claims.get("email", ""),
                 full_name=user_meta.get("full_name", claims.get("email", "Jeweller")),
-                store_id=store_id,
-                role=app_meta.get("role", "staff"),
+                store_id=str(store_id),
+                role=role,
                 auth_mode="SUPABASE_JWT",
             )
         except Exception:
@@ -205,25 +209,34 @@ def enforce_store_ownership(principal: AuthPrincipal, record_store_id: str) -> N
 
 
 class SlidingWindowRateLimiter:
-    """In-memory per-IP/route sliding-window rate limiter."""
+    """Thread-safe, bounded in-memory per-IP/route sliding-window rate limiter (single-worker process)."""
 
-    def __init__(self, max_requests: int = 120, window_seconds: int = 60):
+    def __init__(self, max_requests: int = 120, window_seconds: int = 60, max_keys: int = 10_000):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
+        self.max_keys = max_keys
         self._buckets: Dict[str, Deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
 
     def check(self, key: str) -> None:
         now = time.time()
-        bucket = self._buckets[key]
         cutoff = now - self.window_seconds
-        while bucket and bucket[0] < cutoff:
-            bucket.popleft()
-        if len(bucket) >= self.max_requests:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded. Please retry shortly.",
-            )
-        bucket.append(now)
+        with self._lock:
+            if len(self._buckets) >= self.max_keys and key not in self._buckets:
+                stale = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
+                for k in stale:
+                    del self._buckets[k]
+                if len(self._buckets) >= self.max_keys:
+                    self._buckets.pop(next(iter(self._buckets)), None)
+            bucket = self._buckets[key]
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_requests:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Rate limit exceeded. Please retry shortly.",
+                )
+            bucket.append(now)
 
 
 _rate_limiter = SlidingWindowRateLimiter()
@@ -237,3 +250,32 @@ def rate_limit_dependency(scope: str = "default", limit: int = 60):
         limiter.check(f"{scope}:{client_ip}")
 
     return _limit
+
+
+PIN_PBKDF2_ITERATIONS = 120_000
+PIN_MAX_ATTEMPTS = 5
+PIN_LOCKOUT_SECONDS = 900  # 15 minutes
+
+
+def validate_pin_format(pin: str) -> str:
+    cleaned = pin.strip()
+    if not cleaned.isdigit() or not (4 <= len(cleaned) <= 8):
+        raise ValueError("PIN must be 4 to 8 numeric digits.")
+    return cleaned
+
+
+def hash_pin(pin: str, salt_hex: Optional[str] = None) -> tuple[str, str]:
+    """Hash a numeric PIN using PBKDF2-HMAC-SHA256 with a random salt."""
+    cleaned = validate_pin_format(pin)
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", cleaned.encode("utf-8"), salt, PIN_PBKDF2_ITERATIONS)
+    return salt.hex(), digest.hex()
+
+
+def verify_pin(pin: str, salt_hex: str, expected_hash_hex: str) -> bool:
+    """Constant-time PIN verification against stored PBKDF2-HMAC-SHA256 hash."""
+    try:
+        _, actual_hash = hash_pin(pin, salt_hex=salt_hex)
+    except ValueError:
+        return False
+    return hmac.compare_digest(actual_hash, expected_hash_hex)

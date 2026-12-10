@@ -18,6 +18,7 @@ from app.engines.gold_rates import (
     annotate_staleness,
     derive_9k_allowed,
 )
+from app.services.ledger_stub import get_ledger_service
 
 router = APIRouter(prefix="/rates", tags=["Gold Rates"])
 
@@ -95,4 +96,14 @@ def set_manual_rate(
         created_by=principal.user_id,
     )
     repo.insert_gold_rate(rec.model_dump())
+    get_ledger_service().append_event(
+        store_id=principal.store_id,
+        event_type="GOLD_RATE_MANUAL_OVERRIDE",
+        entity_type="gold_rate",
+        entity_id=rec.id,
+        actor_id=principal.user_id,
+        actor_role=principal.role,
+        description=f"Manual gold rate override: {body.purity_karat} = INR {val}/g",
+        payload={"purity_karat": body.purity_karat, "rate_per_gram": str(val), "reason": body.override_reason},
+    )
     return annotate_staleness(rec, settings.gold_rate_stale_minutes).model_dump()

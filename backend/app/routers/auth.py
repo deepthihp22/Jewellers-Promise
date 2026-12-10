@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
-from app.core.security import AuthPrincipal, get_current_principal, issue_signed_demo_token
+from app.core.security import AuthPrincipal, get_current_principal, hash_pin, issue_signed_demo_token
+from app.db import get_repository
 from app.db.sqlite import DEMO_KARIGAR_ID, DEMO_OWNER_ID, DEMO_STORE_ID
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -71,3 +72,26 @@ def get_me(principal: AuthPrincipal = Depends(get_current_principal)):
         "role": principal.role,
         "auth_mode": principal.auth_mode,
     }
+
+
+class SetPinRequest(BaseModel):
+    pin: str = Field(..., min_length=4, max_length=8, description="4 to 8 numeric digits")
+
+
+@router.post("/pin", status_code=status.HTTP_204_NO_CONTENT)
+def set_my_pin(
+    body: SetPinRequest,
+    principal: AuthPrincipal = Depends(get_current_principal),
+):
+    """Set or rotate the authenticated user's own confirmation PIN (stored PBKDF2-hashed)."""
+    salt, pin_hash = hash_pin(body.pin)
+    repo = get_repository()
+    repo.upsert_user_pin(
+        principal.store_id,
+        principal.user_id,
+        salt,
+        pin_hash,
+        email=principal.email,
+        full_name=principal.full_name,
+    )
+    return None

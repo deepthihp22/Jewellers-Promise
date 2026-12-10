@@ -15,6 +15,8 @@ from app.db.base import BaseRepository
 from app.engines.gold_rates import PURITY_FACTORS
 from app.engines.huid import validate_huid_syntax, validate_lifecycle_transition
 from app.engines.old_gold_valuation import quantize_money, quantize_weight
+from app.services.ledger import LedgerService
+from app.services.ledger_stub import Phase1LedgerStub, get_ledger_service
 
 router = APIRouter(prefix="/inventory", tags=["Inventory"])
 
@@ -123,8 +125,23 @@ def create_inventory_item(
         "changed_by": principal.user_id,
         "created_at": now,
     }
+    ledger_svc = get_ledger_service()
+    ledger_bundle = (
+        None
+        if isinstance(ledger_svc, Phase1LedgerStub)
+        else LedgerService.build_ledger_bundle(
+            store_id=principal.store_id,
+            event_type="INVENTORY_CREATED",
+            entity_type="inventory_item",
+            entity_id=item_id,
+            actor_id=principal.user_id,
+            actor_role=principal.role,
+            description=f"Registered inventory {item_record['sku']} ({item_record['purity_karat']}, {net}g net)",
+            payload={"sku": item_record["sku"], "net_weight_g": str(net), "status": body.lifecycle_status},
+        )
+    )
     try:
-        created = repo.create_inventory_item(item_record, history_record)
+        created = repo.create_inventory_item(item_record, history_record, ledger_bundle=ledger_bundle)
     except Exception as exc:
         if "UNIQUE" in str(exc).upper():
             raise HTTPException(
@@ -169,7 +186,22 @@ def update_inventory_status(
         "changed_by": principal.user_id,
         "created_at": now,
     }
+    ledger_svc = get_ledger_service()
+    ledger_bundle = (
+        None
+        if isinstance(ledger_svc, Phase1LedgerStub)
+        else LedgerService.build_ledger_bundle(
+            store_id=principal.store_id,
+            event_type="INVENTORY_STATUS_CHANGED",
+            entity_type="inventory_item",
+            entity_id=existing["id"],
+            actor_id=principal.user_id,
+            actor_role=principal.role,
+            description=f"Inventory {existing['sku']} transitioned {current_status} -> {body.lifecycle_status}",
+            payload={"sku": existing["sku"], "from_status": current_status, "to_status": body.lifecycle_status},
+        )
+    )
     updated = repo.update_inventory_status(
-        principal.store_id, existing["id"], body.lifecycle_status, history_entry
+        principal.store_id, existing["id"], body.lifecycle_status, history_entry, ledger_bundle=ledger_bundle
     )
     return updated

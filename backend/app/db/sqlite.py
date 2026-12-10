@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from app.core.config import get_settings
+from app.core.security import hash_pin
 from app.db.base import BaseRepository
 
 DEMO_STORE_ID = "11111111-1111-4111-8111-111111111111"
@@ -210,24 +211,36 @@ CREATE TABLE IF NOT EXISTS karigar_job_cards (
   job_code TEXT NOT NULL,
   karigar_user_id TEXT,
   karigar_name TEXT NOT NULL,
+  inventory_item_id TEXT REFERENCES inventory_items(id) ON DELETE SET NULL,
   design_name TEXT NOT NULL,
   purity_karat TEXT NOT NULL CHECK (purity_karat IN ('24K', '22K', '18K', '14K', '9K')),
+  issued_purity_fraction TEXT NOT NULL DEFAULT '0.9160',
   quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
   issued_gold_g TEXT NOT NULL,
+  issued_fine_gold_g TEXT,
   expected_min_g TEXT NOT NULL,
   expected_max_g TEXT NOT NULL,
   wastage_allowance_g TEXT NOT NULL DEFAULT '0.0000',
   labour_rate_inr TEXT NOT NULL DEFAULT '0.00',
+  gold_rate_per_gram_inr TEXT,
+  tolerance_g TEXT NOT NULL DEFAULT '0.0500',
   returned_piece_g TEXT,
+  returned_purity_fraction TEXT,
   recovered_scrap_g TEXT,
+  recovered_scrap_purity_fraction TEXT,
   documented_process_loss_g TEXT,
   signed_variance_g TEXT,
+  reconciliation_json TEXT,
+  reconciliation_status TEXT,
+  investigation_flag INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (
     status IN ('DRAFT', 'AWAITING_CONFIRMATION', 'ISSUED', 'IN_PROGRESS', 'RETURNED', 'RECONCILIATION', 'SETTLED', 'DISPUTED')
   ),
   due_date TEXT,
   handover_confirmed_at TEXT,
   return_confirmed_at TEXT,
+  settled_at TEXT,
+  settled_by TEXT,
   settlement_note TEXT,
   is_demo INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -287,13 +300,31 @@ CREATE TABLE IF NOT EXISTS job_confirmations (
   job_card_id TEXT NOT NULL REFERENCES karigar_job_cards(id) ON DELETE CASCADE,
   party_role TEXT NOT NULL CHECK (party_role IN ('jeweller', 'karigar')),
   actor_id TEXT,
+  handover_type TEXT NOT NULL DEFAULT 'ISSUE_HANDOVER' CHECK (
+    handover_type IN ('ISSUE_HANDOVER', 'INTERMEDIATE_HANDOVER', 'RETURN_HANDOVER')
+  ),
+  handover_ref TEXT NOT NULL DEFAULT 'ISSUE',
   pin_salt TEXT NOT NULL,
   pin_hash TEXT NOT NULL,
   terms_hash TEXT NOT NULL,
   failed_attempts INTEGER NOT NULL DEFAULT 0,
   locked_until TEXT,
   confirmed_at TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  UNIQUE (job_card_id, handover_ref, party_role)
+);
+
+CREATE TABLE IF NOT EXISTS user_pins (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  pin_salt TEXT NOT NULL,
+  pin_hash TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (store_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS material_events (
@@ -385,6 +416,41 @@ CREATE TABLE IF NOT EXISTS audit_reports (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS transaction_sessions (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'EXPIRED', 'REVOKED')),
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  last_accessed_at TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS signing_keys_metadata (
+  key_id TEXT PRIMARY KEY,
+  algorithm TEXT NOT NULL DEFAULT 'Ed25519',
+  public_key_b64 TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'ROTATED', 'REVOKED')),
+  created_at TEXT NOT NULL,
+  rotated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS certificates (
+  id TEXT PRIMARY KEY,
+  certificate_code TEXT NOT NULL UNIQUE,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL DEFAULT 1,
+  canonical_payload TEXT NOT NULL,
+  payload_sha256 TEXT NOT NULL,
+  signature_b64 TEXT NOT NULL,
+  signing_key_id TEXT NOT NULL REFERENCES signing_keys_metadata(key_id),
+  issued_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS ledger_checkpoints (
   id TEXT PRIMARY KEY,
   store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
@@ -394,6 +460,171 @@ CREATE TABLE IF NOT EXISTS ledger_checkpoints (
   signing_key_id TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_karigar_jobs_status ON karigar_job_cards(store_id, status);
+CREATE INDEX IF NOT EXISTS idx_job_events_card ON job_card_events(job_card_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_material_events_job ON material_events(job_card_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_job_confirmations_job ON job_confirmations(job_card_id, handover_ref, party_role);
+
+CREATE TRIGGER IF NOT EXISTS trg_job_card_events_no_update
+  BEFORE UPDATE ON job_card_events
+  BEGIN SELECT RAISE(ABORT, 'job_card_events is append-only: UPDATE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_job_card_events_no_delete
+  BEFORE DELETE ON job_card_events
+  BEGIN SELECT RAISE(ABORT, 'job_card_events is append-only: DELETE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_material_events_no_update
+  BEFORE UPDATE ON material_events
+  BEGIN SELECT RAISE(ABORT, 'material_events is append-only: UPDATE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_material_events_no_delete
+  BEFORE DELETE ON material_events
+  BEGIN SELECT RAISE(ABORT, 'material_events is append-only: DELETE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ledger_entries_no_update
+  BEFORE UPDATE ON ledger_entries
+  BEGIN SELECT RAISE(ABORT, 'ledger_entries is append-only: UPDATE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_ledger_entries_no_delete
+  BEFORE DELETE ON ledger_entries
+  BEGIN SELECT RAISE(ABORT, 'ledger_entries is append-only: DELETE prohibited'); END;
+
+CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  order_code TEXT NOT NULL,
+  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+  karigar_job_card_id TEXT REFERENCES karigar_job_cards(id) ON DELETE SET NULL,
+  inventory_item_id TEXT REFERENCES inventory_items(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  metal_type TEXT NOT NULL DEFAULT 'GOLD' CHECK (metal_type IN ('GOLD', 'SILVER', 'PLATINUM')),
+  purity_karat TEXT NOT NULL CHECK (purity_karat IN ('24K', '22K', '18K', '14K', '9K')),
+  estimated_weight_g TEXT NOT NULL,
+  wastage_allowance_g TEXT NOT NULL DEFAULT '0.0000',
+  quoted_rate_per_gram_inr TEXT NOT NULL,
+  due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (
+    status IN ('DRAFT', 'CONFIRMED', 'IN_PRODUCTION', 'READY', 'COMPLETED', 'CANCELLED')
+  ),
+  notes TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (store_id, order_code)
+);
+
+CREATE TABLE IF NOT EXISTS order_events (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL,
+  from_status TEXT,
+  to_status TEXT NOT NULL,
+  actor_id TEXT,
+  actor_role TEXT,
+  note TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  invoice_number TEXT NOT NULL,
+  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+  order_id TEXT REFERENCES orders(id) ON DELETE SET NULL,
+  supply_scope TEXT NOT NULL DEFAULT 'INTRA_STATE' CHECK (supply_scope IN ('INTRA_STATE', 'INTER_STATE')),
+  billing_mode TEXT NOT NULL DEFAULT 'STANDARD_NEW_JEWELLERY' CHECK (
+    billing_mode IN ('STANDARD_NEW_JEWELLERY', 'SECOND_HAND_MARGIN_RULE_32_5')
+  ),
+  subtotal_inr TEXT NOT NULL,
+  discount_inr TEXT NOT NULL DEFAULT '0.00',
+  taxable_value_inr TEXT NOT NULL,
+  cgst_inr TEXT NOT NULL DEFAULT '0.00',
+  sgst_inr TEXT NOT NULL DEFAULT '0.00',
+  igst_inr TEXT NOT NULL DEFAULT '0.00',
+  gst_total_inr TEXT NOT NULL DEFAULT '0.00',
+  gst_policy_version TEXT NOT NULL,
+  gross_total_inr TEXT NOT NULL,
+  exchange_credit_inr TEXT NOT NULL DEFAULT '0.00',
+  net_payable_inr TEXT NOT NULL,
+  paid_amount_inr TEXT NOT NULL DEFAULT '0.00',
+  refunded_amount_inr TEXT NOT NULL DEFAULT '0.00',
+  outstanding_balance_inr TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ISSUED' CHECK (
+    status IN ('ISSUED', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'CANCELLED')
+  ),
+  notes TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (store_id, invoice_number)
+);
+
+CREATE TABLE IF NOT EXISTS invoice_items (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  inventory_item_id TEXT REFERENCES inventory_items(id) ON DELETE SET NULL,
+  description TEXT NOT NULL,
+  purity_karat TEXT NOT NULL CHECK (purity_karat IN ('24K', '22K', '18K', '14K', '9K')),
+  gold_weight_g TEXT NOT NULL,
+  wastage_g TEXT NOT NULL DEFAULT '0.0000',
+  applicable_rate_per_gram_inr TEXT NOT NULL,
+  rate_status TEXT NOT NULL DEFAULT 'DEMO',
+  making_charge_type TEXT NOT NULL CHECK (making_charge_type IN ('PER_GRAM', 'PERCENTAGE', 'FLAT', 'NONE')),
+  making_charge_value TEXT NOT NULL DEFAULT '0.00',
+  making_charges_inr TEXT NOT NULL DEFAULT '0.00',
+  other_charges_inr TEXT NOT NULL DEFAULT '0.00',
+  stone_value_inr TEXT NOT NULL DEFAULT '0.00',
+  line_taxable_inr TEXT NOT NULL DEFAULT '0.00',
+  line_gst_inr TEXT NOT NULL DEFAULT '0.00',
+  line_total_inr TEXT NOT NULL DEFAULT '0.00',
+  calculation_metadata TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  payment_code TEXT NOT NULL,
+  entry_kind TEXT NOT NULL CHECK (entry_kind IN ('PAYMENT', 'REFUND')),
+  payment_method TEXT NOT NULL CHECK (
+    payment_method IN ('CASH', 'UPI_RECORDED', 'CARD_RECORDED', 'BANK_TRANSFER', 'CHEQUE', 'EXCHANGE_CREDIT')
+  ),
+  amount_inr TEXT NOT NULL,
+  reference_note TEXT,
+  idempotency_key TEXT,
+  authorized_by TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (store_id, payment_code)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_invoice_idempotency
+  ON payments (store_id, invoice_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_orders_store_customer ON orders(store_id, customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_invoices_store_customer ON invoices(store_id, customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id, created_at ASC);
+
+CREATE TRIGGER IF NOT EXISTS trg_order_events_no_update
+  BEFORE UPDATE ON order_events
+  BEGIN SELECT RAISE(ABORT, 'order_events is append-only: UPDATE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_order_events_no_delete
+  BEFORE DELETE ON order_events
+  BEGIN SELECT RAISE(ABORT, 'order_events is append-only: DELETE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_payments_no_update
+  BEFORE UPDATE ON payments
+  BEGIN SELECT RAISE(ABORT, 'payments is append-only: UPDATE prohibited'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_payments_no_delete
+  BEFORE DELETE ON payments
+  BEGIN SELECT RAISE(ABORT, 'payments is append-only: DELETE prohibited'); END;
 """
 
 
@@ -414,9 +645,61 @@ class SQLiteRepository(BaseRepository):
     def initialize(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._ensure_phase2_columns(conn)
             settings = get_settings()
             if settings.demo_mode:
                 self._seed_demo_data(conn)
+                self._seed_demo_pins(conn)
+
+    def _ensure_phase2_columns(self, conn: sqlite3.Connection) -> None:
+        """Safely add Phase 2 columns to pre-existing SQLite databases."""
+        existing_job_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(karigar_job_cards)").fetchall()
+        }
+        job_alterations = {
+            "inventory_item_id": "TEXT REFERENCES inventory_items(id) ON DELETE SET NULL",
+            "issued_purity_fraction": "TEXT NOT NULL DEFAULT '0.9160'",
+            "issued_fine_gold_g": "TEXT",
+            "returned_purity_fraction": "TEXT",
+            "recovered_scrap_purity_fraction": "TEXT",
+            "gold_rate_per_gram_inr": "TEXT",
+            "tolerance_g": "TEXT NOT NULL DEFAULT '0.0500'",
+            "reconciliation_json": "TEXT",
+            "reconciliation_status": "TEXT",
+            "investigation_flag": "INTEGER NOT NULL DEFAULT 0",
+            "settled_at": "TEXT",
+            "settled_by": "TEXT",
+        }
+        for col, col_def in job_alterations.items():
+            if col not in existing_job_cols:
+                conn.execute(f"ALTER TABLE karigar_job_cards ADD COLUMN {col} {col_def}")
+
+        existing_conf_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(job_confirmations)").fetchall()
+        }
+        if "handover_type" not in existing_conf_cols:
+            conn.execute(
+                "ALTER TABLE job_confirmations ADD COLUMN handover_type TEXT NOT NULL DEFAULT 'ISSUE_HANDOVER'"
+            )
+        if "handover_ref" not in existing_conf_cols:
+            conn.execute(
+                "ALTER TABLE job_confirmations ADD COLUMN handover_ref TEXT NOT NULL DEFAULT 'ISSUE'"
+            )
+
+    def _seed_demo_pins(self, conn: sqlite3.Connection) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        for uid, demo_pin in ((DEMO_OWNER_ID, "1234"), (DEMO_KARIGAR_ID, "5678")):
+            row = conn.execute(
+                "SELECT id FROM user_pins WHERE store_id = ? AND user_id = ?",
+                (DEMO_STORE_ID, uid),
+            ).fetchone()
+            if not row:
+                salt, pin_hash = hash_pin(demo_pin)
+                conn.execute(
+                    """INSERT INTO user_pins (id, store_id, user_id, pin_salt, pin_hash, failed_attempts, locked_until, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)""",
+                    (str(uuid4()), DEMO_STORE_ID, uid, salt, pin_hash, now, now),
+                )
 
     def _seed_demo_data(self, conn: sqlite3.Connection) -> None:
         existing = conn.execute(
@@ -635,7 +918,7 @@ class SQLiteRepository(BaseRepository):
         new_jewellery_item: Optional[Dict[str, Any]] = None,
         new_jewellery_breakdown: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        with self._connect() as conn:
+        def _op(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """INSERT INTO transactions (id, store_id, customer_id, customer_display_name, transaction_code, transaction_type, status, currency, gross_payable_inr, gst_total_inr, exchange_credit_inr, net_settlement_inr, notes, is_demo, created_by, created_at, updated_at)
                    VALUES (:id, :store_id, :customer_id, :customer_display_name, :transaction_code, :transaction_type, :status, :currency, :gross_payable_inr, :gst_total_inr, :exchange_credit_inr, :net_settlement_inr, :notes, :is_demo, :created_by, :created_at, :updated_at)""",
@@ -659,7 +942,87 @@ class SQLiteRepository(BaseRepository):
                        VALUES (:id, :store_id, :transaction_id, :label, :deduction_type, :amount_inr, :percentage_equivalent, :disclosed_to_customer, :reason, :created_at)""",
                     ded,
                 )
+
+        self._run_atomic(_op)
         return self.get_exchange_transaction(transaction["store_id"], transaction["id"]) or transaction
+
+    def create_exchange_bundle_atomic(
+        self,
+        *,
+        transaction: Dict[str, Any],
+        item: Dict[str, Any],
+        breakdown: Dict[str, Any],
+        deductions: List[Dict[str, Any]],
+        new_jewellery_item: Optional[Dict[str, Any]] = None,
+        new_jewellery_breakdown: Optional[Dict[str, Any]] = None,
+        signing_keys: Optional[List[Dict[str, Any]]] = None,
+        certificate: Optional[Dict[str, Any]] = None,
+        session: Optional[Dict[str, Any]] = None,
+        ledger_builder: Optional[Any] = None,
+        idempotency_record: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+            conn.execute(
+                """INSERT INTO transactions (id, store_id, customer_id, customer_display_name, transaction_code, transaction_type, status, currency, gross_payable_inr, gst_total_inr, exchange_credit_inr, net_settlement_inr, notes, is_demo, created_by, created_at, updated_at)
+                   VALUES (:id, :store_id, :customer_id, :customer_display_name, :transaction_code, :transaction_type, :status, :currency, :gross_payable_inr, :gst_total_inr, :exchange_credit_inr, :net_settlement_inr, :notes, :is_demo, :created_by, :created_at, :updated_at)""",
+                transaction,
+            )
+            for ti in [x for x in (item, new_jewellery_item) if x is not None]:
+                conn.execute(
+                    """INSERT INTO transaction_items (id, store_id, transaction_id, inventory_item_id, item_role, description, gross_weight_g, stone_weight_g, non_gold_weight_g, net_weight_g, tested_purity_fraction, hallmark_karat, huid, gold_rate_per_gram, making_charge_type, making_charge_value, created_at)
+                       VALUES (:id, :store_id, :transaction_id, :inventory_item_id, :item_role, :description, :gross_weight_g, :stone_weight_g, :non_gold_weight_g, :net_weight_g, :tested_purity_fraction, :hallmark_karat, :huid, :gold_rate_per_gram, :making_charge_type, :making_charge_value, :created_at)""",
+                    ti,
+                )
+            for bd in [x for x in (breakdown, new_jewellery_breakdown) if x is not None]:
+                conn.execute(
+                    """INSERT INTO valuation_breakdowns (id, store_id, transaction_id, breakdown_kind, gross_weight_g, removed_non_gold_g, net_gold_weight_g, tested_purity_fraction, fine_gold_content_g, applicable_rate_per_gram, indicative_gold_value_inr, making_charges_inr, other_charges_inr, deductions_total_inr, taxable_value_inr, cgst_inr, sgst_inr, igst_inr, exchange_credit_inr, final_amount_inr, calculation_metadata, created_at)
+                       VALUES (:id, :store_id, :transaction_id, :breakdown_kind, :gross_weight_g, :removed_non_gold_g, :net_gold_weight_g, :tested_purity_fraction, :fine_gold_content_g, :applicable_rate_per_gram, :indicative_gold_value_inr, :making_charges_inr, :other_charges_inr, :deductions_total_inr, :taxable_value_inr, :cgst_inr, :sgst_inr, :igst_inr, :exchange_credit_inr, :final_amount_inr, :calculation_metadata, :created_at)""",
+                    bd,
+                )
+            for ded in deductions:
+                conn.execute(
+                    """INSERT INTO deductions (id, store_id, transaction_id, label, deduction_type, amount_inr, percentage_equivalent, disclosed_to_customer, reason, created_at)
+                       VALUES (:id, :store_id, :transaction_id, :label, :deduction_type, :amount_inr, :percentage_equivalent, :disclosed_to_customer, :reason, :created_at)""",
+                    ded,
+                )
+            if signing_keys:
+                for krec in signing_keys:
+                    self._upsert_signing_key_in_conn(conn, krec)
+            if certificate:
+                conn.execute(
+                    """INSERT INTO certificates (id, certificate_code, store_id, transaction_id, version, canonical_payload, payload_sha256, signature_b64, signing_key_id, issued_at)
+                       VALUES (:id, :certificate_code, :store_id, :transaction_id, :version, :canonical_payload, :payload_sha256, :signature_b64, :signing_key_id, :issued_at)""",
+                    certificate,
+                )
+            if session:
+                conn.execute(
+                    """INSERT INTO transaction_sessions (id, store_id, transaction_id, token_hash, status, expires_at, revoked_at, last_accessed_at, created_by, created_at)
+                       VALUES (:id, :store_id, :transaction_id, :token_hash, :status, :expires_at, :revoked_at, :last_accessed_at, :created_by, :created_at)""",
+                    session,
+                )
+            ledger_entry = None
+            if ledger_builder:
+                ledger_entry = self._append_ledger_in_conn(conn, transaction["store_id"], ledger_builder)
+            if idempotency_record:
+                conn.execute(
+                    """INSERT INTO idempotency_keys (id, store_id, idempotency_key, endpoint, request_sha256, response_status, response_body, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(uuid4()),
+                        idempotency_record["store_id"],
+                        idempotency_record["idempotency_key"],
+                        idempotency_record["endpoint"],
+                        idempotency_record["request_sha256"],
+                        idempotency_record["response_status"],
+                        json.dumps(idempotency_record["response_body"], default=str),
+                        datetime.now(timezone.utc).isoformat(),
+                    ),
+                )
+            return ledger_entry
+
+        ledger_entry = self._run_atomic(_op)
+        saved_tx = self.get_exchange_transaction(transaction["store_id"], transaction["id"]) or transaction
+        return {"transaction": saved_tx, "ledger_entry": ledger_entry}
 
     def list_exchange_transactions(self, store_id: str) -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -767,9 +1130,12 @@ class SQLiteRepository(BaseRepository):
             return item
 
     def create_inventory_item(
-        self, item: Dict[str, Any], initial_history: Dict[str, Any]
+        self,
+        item: Dict[str, Any],
+        initial_history: Dict[str, Any],
+        ledger_bundle: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        with self._connect() as conn:
+        def _op(conn: sqlite3.Connection) -> None:
             conn.execute(
                 """INSERT INTO inventory_items (id, store_id, sku, name, category, metal_type, purity_karat, purity_fineness, gross_weight_g, stone_weight_g, net_weight_g, huid, huid_status, supplier, purchase_cost_inr, photo_url, location, lifecycle_status, is_demo, created_at, updated_at)
                    VALUES (:id, :store_id, :sku, :name, :category, :metal_type, :purity_karat, :purity_fineness, :gross_weight_g, :stone_weight_g, :net_weight_g, :huid, :huid_status, :supplier, :purchase_cost_inr, :photo_url, :location, :lifecycle_status, :is_demo, :created_at, :updated_at)""",
@@ -780,6 +1146,10 @@ class SQLiteRepository(BaseRepository):
                    VALUES (:id, :store_id, :inventory_item_id, :from_status, :to_status, :note, :changed_by, :created_at)""",
                 initial_history,
             )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, item["store_id"], ledger_bundle)
+
+        self._run_atomic(_op)
         return self.get_inventory_item(item["store_id"], item["id"]) or item
 
     def update_inventory_status(
@@ -788,9 +1158,11 @@ class SQLiteRepository(BaseRepository):
         item_id: str,
         new_status: str,
         history_entry: Dict[str, Any],
+        ledger_bundle: Optional[Any] = None,
     ) -> Dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+
+        def _op(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "UPDATE inventory_items SET lifecycle_status = ?, updated_at = ? WHERE store_id = ? AND id = ?",
                 (new_status, now, store_id, item_id),
@@ -800,6 +1172,10 @@ class SQLiteRepository(BaseRepository):
                    VALUES (:id, :store_id, :inventory_item_id, :from_status, :to_status, :note, :changed_by, :created_at)""",
                 history_entry,
             )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+
+        self._run_atomic(_op)
         return self.get_inventory_item(store_id, item_id) or {}
 
     def get_dashboard_summary(self, store_id: str) -> Dict[str, Any]:
@@ -861,3 +1237,987 @@ class SQLiteRepository(BaseRepository):
                 "monthly_trend": [],
                 "demo_data_present": demo_present,
             }
+
+    # --- Atomic Transaction Helper ---
+    def _run_atomic(self, fn):
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            result = fn(conn)
+            conn.commit()
+            return result
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _upsert_signing_key_in_conn(conn: sqlite3.Connection, key_record: Dict[str, Any]) -> None:
+        conn.execute(
+            """INSERT INTO signing_keys_metadata (key_id, algorithm, public_key_b64, status, created_at, rotated_at)
+               VALUES (:key_id, :algorithm, :public_key_b64, :status, :created_at, :rotated_at)
+               ON CONFLICT(key_id) DO UPDATE SET
+                 public_key_b64 = excluded.public_key_b64,
+                 status = excluded.status,
+                 rotated_at = excluded.rotated_at""",
+            {
+                "key_id": key_record["key_id"],
+                "algorithm": key_record.get("algorithm", "Ed25519"),
+                "public_key_b64": key_record["public_key_b64"],
+                "status": key_record.get("status", "ACTIVE"),
+                "created_at": key_record["created_at"],
+                "rotated_at": key_record.get("rotated_at"),
+            },
+        )
+
+    @staticmethod
+    def _append_ledger_in_conn(
+        conn: sqlite3.Connection, store_id: str, build_entry_fn: Any
+    ) -> Dict[str, Any]:
+        last = conn.execute(
+            """SELECT sequence_no, record_hash FROM ledger_entries
+               WHERE store_id = ? ORDER BY sequence_no DESC LIMIT 1""",
+            (store_id,),
+        ).fetchone()
+        next_seq = (int(last["sequence_no"]) + 1) if last else 1
+        prev_hash = str(last["record_hash"]) if last else ("0" * 64)
+        entry = build_entry_fn(next_seq, prev_hash)
+        conn.execute(
+            """INSERT INTO ledger_entries (
+                 id, store_id, sequence_no, event_type, entity_type, entity_id,
+                 actor_id, actor_role, description, canonical_payload, payload_sha256,
+                 previous_hash, record_hash, signature_b64, signing_key_id, created_at
+               ) VALUES (
+                 :id, :store_id, :sequence_no, :event_type, :entity_type, :entity_id,
+                 :actor_id, :actor_role, :description, :canonical_payload, :payload_sha256,
+                 :previous_hash, :record_hash, :signature_b64, :signing_key_id, :created_at
+               )""",
+            entry,
+        )
+        return entry
+
+    def _apply_ledger_bundle_in_conn(
+        self, conn: sqlite3.Connection, store_id: str, ledger_bundle: Any
+    ) -> Dict[str, Any]:
+        signing_keys, build_entry_fn = ledger_bundle
+        for krec in signing_keys:
+            self._upsert_signing_key_in_conn(conn, krec)
+        return self._append_ledger_in_conn(conn, store_id, build_entry_fn)
+
+    # --- User PINs ---
+    def get_user_pin(self, store_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM user_pins WHERE store_id = ? AND user_id = ?",
+                (store_id, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_user_pin(
+        self,
+        store_id: str,
+        user_id: str,
+        pin_salt: str,
+        pin_hash: str,
+        email: Optional[str] = None,
+        full_name: Optional[str] = None,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            if get_settings().demo_mode:
+                conn.execute(
+                    """INSERT OR IGNORE INTO profiles (id, email, full_name, phone, preferred_language, created_at, updated_at)
+                       VALUES (?, ?, ?, NULL, 'en', ?, ?)""",
+                    (user_id, email or f"{user_id}@demo.local", full_name or "Demo User", now, now),
+                )
+            existing = conn.execute(
+                "SELECT id FROM user_pins WHERE store_id = ? AND user_id = ?",
+                (store_id, user_id),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """UPDATE user_pins
+                       SET pin_salt = ?, pin_hash = ?, failed_attempts = 0, locked_until = NULL, updated_at = ?
+                       WHERE store_id = ? AND user_id = ?""",
+                    (pin_salt, pin_hash, now, store_id, user_id),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO user_pins (id, store_id, user_id, pin_salt, pin_hash, failed_attempts, locked_until, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)""",
+                    (str(uuid4()), store_id, user_id, pin_salt, pin_hash, now, now),
+                )
+
+    def record_pin_attempt(
+        self,
+        store_id: str,
+        user_id: str,
+        failed_attempts: int,
+        locked_until: Optional[str],
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE user_pins
+                   SET failed_attempts = ?, locked_until = ?, updated_at = ?
+                   WHERE store_id = ? AND user_id = ?""",
+                (failed_attempts, locked_until, now, store_id, user_id),
+            )
+
+    # --- Karigar Job Cards (Phase 2) ---
+    def _hydrate_job_card(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
+        job = dict(row)
+        job["is_demo"] = bool(job.get("is_demo", 0))
+        job["investigation_flag"] = bool(job.get("investigation_flag", 0))
+        if job.get("reconciliation_json"):
+            try:
+                job["reconciliation"] = json.loads(job["reconciliation_json"])
+            except Exception:
+                job["reconciliation"] = None
+        else:
+            job["reconciliation"] = None
+
+        events = []
+        for ev in conn.execute(
+            "SELECT * FROM job_card_events WHERE job_card_id = ? ORDER BY created_at ASC",
+            (job["id"],),
+        ).fetchall():
+            ed = dict(ev)
+            try:
+                ed["payload"] = json.loads(ed.get("payload_json") or "{}")
+            except Exception:
+                ed["payload"] = {}
+            events.append(ed)
+        job["events"] = events
+
+        # Never select or expose pin_salt or pin_hash
+        confirmations = [
+            dict(c)
+            for c in conn.execute(
+                """SELECT id, store_id, job_card_id, party_role, actor_id, handover_type, handover_ref,
+                          terms_hash, failed_attempts, locked_until, confirmed_at, created_at
+                   FROM job_confirmations
+                   WHERE job_card_id = ?
+                   ORDER BY created_at ASC""",
+                (job["id"],),
+            ).fetchall()
+        ]
+        job["confirmations"] = confirmations
+
+        material_events = [
+            dict(m)
+            for m in conn.execute(
+                "SELECT * FROM material_events WHERE job_card_id = ? ORDER BY created_at ASC",
+                (job["id"],),
+            ).fetchall()
+        ]
+        job["material_events"] = material_events
+        return job
+
+    def list_job_cards(
+        self,
+        store_id: str,
+        status: Optional[str] = None,
+        karigar_user_id: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM karigar_job_cards WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if status and status != "ALL":
+            query += " AND status = ?"
+            params.append(status)
+        if karigar_user_id:
+            query += " AND karigar_user_id = ?"
+            params.append(karigar_user_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (job_code LIKE ? OR karigar_name LIKE ? OR design_name LIKE ?)"
+            params.extend([like, like, like])
+        query += " ORDER BY created_at DESC"
+
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [self._hydrate_job_card(conn, r) for r in rows]
+
+    def get_job_card(self, store_id: str, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM karigar_job_cards WHERE store_id = ? AND (id = ? OR job_code = ?)",
+                (store_id, job_id, job_id),
+            ).fetchone()
+            if not row:
+                return None
+            return self._hydrate_job_card(conn, row)
+
+    @staticmethod
+    def _insert_job_event(conn: sqlite3.Connection, event: Dict[str, Any]) -> None:
+        conn.execute(
+            """INSERT INTO job_card_events (id, store_id, job_card_id, event_type, from_status, to_status, actor_id, actor_role, payload_json, note, created_at)
+               VALUES (:id, :store_id, :job_card_id, :event_type, :from_status, :to_status, :actor_id, :actor_role, :payload_json, :note, :created_at)""",
+            event,
+        )
+
+    @staticmethod
+    def _insert_material_event(conn: sqlite3.Connection, me: Dict[str, Any]) -> None:
+        conn.execute(
+            """INSERT INTO material_events (id, store_id, job_card_id, event_kind, alloy_weight_g, purity_fraction, fine_gold_g, measurement_source, evidence_asset_id, actor_id, note, created_at)
+               VALUES (:id, :store_id, :job_card_id, :event_kind, :alloy_weight_g, :purity_fraction, :fine_gold_g, :measurement_source, :evidence_asset_id, :actor_id, :note, :created_at)""",
+            me,
+        )
+
+    def create_job_card_atomic(
+        self,
+        job: Dict[str, Any],
+        event: Dict[str, Any],
+        reserve_inventory: Optional[Dict[str, Any]] = None,
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> str:
+            if reserve_inventory:
+                inv_id = reserve_inventory["inventory_item_id"]
+                now = reserve_inventory["changed_at"]
+                cur = conn.execute(
+                    "UPDATE inventory_items SET lifecycle_status = 'AT_KARIGAR', updated_at = ? WHERE store_id = ? AND id = ? AND lifecycle_status = 'IN_STOCK'",
+                    (now, job["store_id"], inv_id),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("Selected inventory item is not IN_STOCK or does not belong to this store.")
+                conn.execute(
+                    """INSERT INTO inventory_status_history (id, store_id, inventory_item_id, from_status, to_status, note, changed_by, created_at)
+                       VALUES (?, ?, ?, 'IN_STOCK', 'AT_KARIGAR', ?, ?, ?)""",
+                    (
+                        str(uuid4()),
+                        job["store_id"],
+                        inv_id,
+                        reserve_inventory.get("note") or f"Reserved for {job['job_code']}",
+                        reserve_inventory.get("changed_by"),
+                        now,
+                    ),
+                )
+
+            conn.execute(
+                """INSERT INTO karigar_job_cards (
+                     id, store_id, job_code, karigar_user_id, karigar_name, inventory_item_id, design_name,
+                     purity_karat, issued_purity_fraction, quantity, issued_gold_g, issued_fine_gold_g,
+                     expected_min_g, expected_max_g, wastage_allowance_g, labour_rate_inr,
+                     gold_rate_per_gram_inr, tolerance_g, status, due_date, is_demo, created_at, updated_at
+                   ) VALUES (
+                     :id, :store_id, :job_code, :karigar_user_id, :karigar_name, :inventory_item_id, :design_name,
+                     :purity_karat, :issued_purity_fraction, :quantity, :issued_gold_g, :issued_fine_gold_g,
+                     :expected_min_g, :expected_max_g, :wastage_allowance_g, :labour_rate_inr,
+                     :gold_rate_per_gram_inr, :tolerance_g, :status, :due_date, :is_demo, :created_at, :updated_at
+                   )""",
+                job,
+            )
+            self._insert_job_event(conn, event)
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, job["store_id"], ledger_bundle)
+            return job["id"]
+
+        job_id = self._run_atomic(_op)
+        return self.get_job_card(job["store_id"], job_id) or job
+
+    def record_job_confirmation_atomic(
+        self,
+        store_id: str,
+        job_id: str,
+        confirmation: Dict[str, Any],
+        event: Dict[str, Any],
+        new_status: Optional[str] = None,
+        handover_confirmed_at: Optional[str] = None,
+        material_event: Optional[Dict[str, Any]] = None,
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """INSERT INTO job_confirmations (
+                     id, store_id, job_card_id, party_role, actor_id, handover_type, handover_ref,
+                     pin_salt, pin_hash, terms_hash, failed_attempts, locked_until, confirmed_at, created_at
+                   ) VALUES (
+                     :id, :store_id, :job_card_id, :party_role, :actor_id, :handover_type, :handover_ref,
+                     :pin_salt, :pin_hash, :terms_hash, :failed_attempts, :locked_until, :confirmed_at, :created_at
+                   )""",
+                confirmation,
+            )
+            now = confirmation["confirmed_at"] or confirmation["created_at"]
+            if new_status is not None:
+                conn.execute(
+                    """UPDATE karigar_job_cards
+                       SET status = ?, handover_confirmed_at = COALESCE(?, handover_confirmed_at), updated_at = ?
+                       WHERE store_id = ? AND id = ?""",
+                    (new_status, handover_confirmed_at, now, store_id, job_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE karigar_job_cards SET updated_at = ? WHERE store_id = ? AND id = ?",
+                    (now, store_id, job_id),
+                )
+            self._insert_job_event(conn, event)
+            if material_event:
+                self._insert_material_event(conn, material_event)
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_job_card(store_id, job_id) or {}
+
+    def record_intermediate_handover_atomic(
+        self,
+        store_id: str,
+        job_id: str,
+        new_status: str,
+        event: Dict[str, Any],
+        material_event: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "UPDATE karigar_job_cards SET status = ?, updated_at = ? WHERE store_id = ? AND id = ?",
+                (new_status, event["created_at"], store_id, job_id),
+            )
+            self._insert_job_event(conn, event)
+            if material_event:
+                self._insert_material_event(conn, material_event)
+
+        self._run_atomic(_op)
+        return self.get_job_card(store_id, job_id) or {}
+
+    def record_job_return_atomic(
+        self,
+        store_id: str,
+        job_id: str,
+        updates: Dict[str, Any],
+        event: Dict[str, Any],
+        material_events: List[Dict[str, Any]],
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """UPDATE karigar_job_cards
+                   SET returned_piece_g = :returned_piece_g,
+                       returned_purity_fraction = :returned_purity_fraction,
+                       recovered_scrap_g = :recovered_scrap_g,
+                       recovered_scrap_purity_fraction = :recovered_scrap_purity_fraction,
+                       documented_process_loss_g = :documented_process_loss_g,
+                       status = :status,
+                       return_confirmed_at = :return_confirmed_at,
+                       updated_at = :updated_at
+                   WHERE store_id = :store_id AND id = :job_id""",
+                {**updates, "store_id": store_id, "job_id": job_id},
+            )
+            self._insert_job_event(conn, event)
+            for me in material_events:
+                self._insert_material_event(conn, me)
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_job_card(store_id, job_id) or {}
+
+    def save_job_reconciliation_atomic(
+        self,
+        store_id: str,
+        job_id: str,
+        updates: Dict[str, Any],
+        event: Dict[str, Any],
+        audit_report: Optional[Dict[str, Any]] = None,
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """UPDATE karigar_job_cards
+                   SET signed_variance_g = :signed_variance_g,
+                       reconciliation_json = :reconciliation_json,
+                       reconciliation_status = :reconciliation_status,
+                       investigation_flag = :investigation_flag,
+                       gold_rate_per_gram_inr = :gold_rate_per_gram_inr,
+                       tolerance_g = :tolerance_g,
+                       status = :status,
+                       updated_at = :updated_at
+                   WHERE store_id = :store_id AND id = :job_id""",
+                {**updates, "store_id": store_id, "job_id": job_id},
+            )
+            self._insert_job_event(conn, event)
+            if audit_report:
+                conn.execute(
+                    """INSERT INTO audit_reports (id, store_id, explainer_id, entity_type, entity_id, input_hash, policy_version, provider, output_json, created_by, created_at)
+                       VALUES (:id, :store_id, :explainer_id, :entity_type, :entity_id, :input_hash, :policy_version, :provider, :output_json, :created_by, :created_at)""",
+                    audit_report,
+                )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_job_card(store_id, job_id) or {}
+
+    def settle_or_dispute_job_atomic(
+        self,
+        store_id: str,
+        job_id: str,
+        updates: Dict[str, Any],
+        event: Dict[str, Any],
+        return_inventory: Optional[Dict[str, Any]] = None,
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """UPDATE karigar_job_cards
+                   SET status = :status,
+                       settlement_note = :settlement_note,
+                       settled_at = :settled_at,
+                       settled_by = :settled_by,
+                       updated_at = :updated_at
+                   WHERE store_id = :store_id AND id = :job_id""",
+                {**updates, "store_id": store_id, "job_id": job_id},
+            )
+            self._insert_job_event(conn, event)
+            if return_inventory:
+                inv_id = return_inventory["inventory_item_id"]
+                now = return_inventory["changed_at"]
+                cur = conn.execute(
+                    "UPDATE inventory_items SET lifecycle_status = 'IN_STOCK', updated_at = ? WHERE store_id = ? AND id = ? AND lifecycle_status = 'AT_KARIGAR'",
+                    (now, store_id, inv_id),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("Reserved inventory item is no longer AT_KARIGAR.")
+                conn.execute(
+                    """INSERT INTO inventory_status_history (id, store_id, inventory_item_id, from_status, to_status, note, changed_by, created_at)
+                       VALUES (?, ?, ?, 'AT_KARIGAR', 'IN_STOCK', ?, ?, ?)""",
+                    (
+                        str(uuid4()),
+                        store_id,
+                        inv_id,
+                        return_inventory.get("note") or "Returned from settled Karigar job",
+                        return_inventory.get("changed_by"),
+                        now,
+                    ),
+                )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_job_card(store_id, job_id) or {}
+
+    # --- Ledger, Certificates & QR Sessions (Phase 3) ---
+    def upsert_signing_key_metadata(self, key_record: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO signing_keys_metadata (key_id, algorithm, public_key_b64, status, created_at, rotated_at)
+                   VALUES (:key_id, :algorithm, :public_key_b64, :status, :created_at, :rotated_at)
+                   ON CONFLICT(key_id) DO UPDATE SET
+                     public_key_b64 = excluded.public_key_b64,
+                     status = excluded.status,
+                     rotated_at = excluded.rotated_at""",
+                {
+                    "key_id": key_record["key_id"],
+                    "algorithm": key_record.get("algorithm", "Ed25519"),
+                    "public_key_b64": key_record["public_key_b64"],
+                    "status": key_record.get("status", "ACTIVE"),
+                    "created_at": key_record["created_at"],
+                    "rotated_at": key_record.get("rotated_at"),
+                },
+            )
+
+    def append_ledger_entry_atomic(self, store_id: str, build_entry_fn: Any) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> Dict[str, Any]:
+            last = conn.execute(
+                """SELECT sequence_no, record_hash FROM ledger_entries
+                   WHERE store_id = ? ORDER BY sequence_no DESC LIMIT 1""",
+                (store_id,),
+            ).fetchone()
+            next_seq = (int(last["sequence_no"]) + 1) if last else 1
+            prev_hash = str(last["record_hash"]) if last else ("0" * 64)
+            entry = build_entry_fn(next_seq, prev_hash)
+            conn.execute(
+                """INSERT INTO ledger_entries (
+                     id, store_id, sequence_no, event_type, entity_type, entity_id,
+                     actor_id, actor_role, description, canonical_payload, payload_sha256,
+                     previous_hash, record_hash, signature_b64, signing_key_id, created_at
+                   ) VALUES (
+                     :id, :store_id, :sequence_no, :event_type, :entity_type, :entity_id,
+                     :actor_id, :actor_role, :description, :canonical_payload, :payload_sha256,
+                     :previous_hash, :record_hash, :signature_b64, :signing_key_id, :created_at
+                   )""",
+                entry,
+            )
+            return entry
+
+        return self._run_atomic(_op)
+
+    def list_ledger_entries(
+        self, store_id: str, limit: int = 100, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM ledger_entries
+                   WHERE store_id = ?
+                   ORDER BY sequence_no ASC
+                   LIMIT ? OFFSET ?""",
+                (store_id, limit, offset),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def count_ledger_entries(self, store_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM ledger_entries WHERE store_id = ?",
+                (store_id,),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def create_ledger_checkpoint(self, checkpoint: Dict[str, Any]) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO ledger_checkpoints (id, store_id, sequence_no, record_hash, signature_b64, signing_key_id, created_at)
+                   VALUES (:id, :store_id, :sequence_no, :record_hash, :signature_b64, :signing_key_id, :created_at)""",
+                checkpoint,
+            )
+        return checkpoint
+
+    def list_ledger_checkpoints(self, store_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ledger_checkpoints WHERE store_id = ? ORDER BY sequence_no DESC, created_at DESC",
+                (store_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_certificate_and_session(
+        self, certificate: Dict[str, Any], session: Dict[str, Any]
+    ) -> None:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """INSERT INTO certificates (id, certificate_code, store_id, transaction_id, version, canonical_payload, payload_sha256, signature_b64, signing_key_id, issued_at)
+                   VALUES (:id, :certificate_code, :store_id, :transaction_id, :version, :canonical_payload, :payload_sha256, :signature_b64, :signing_key_id, :issued_at)""",
+                certificate,
+            )
+            conn.execute(
+                """INSERT INTO transaction_sessions (id, store_id, transaction_id, token_hash, status, expires_at, revoked_at, last_accessed_at, created_by, created_at)
+                   VALUES (:id, :store_id, :transaction_id, :token_hash, :status, :expires_at, :revoked_at, :last_accessed_at, :created_by, :created_at)""",
+                session,
+            )
+
+        self._run_atomic(_op)
+
+    def get_verification_by_token_hash(self, token_hash: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT
+                     ts.id AS session_id,
+                     ts.store_id AS store_id,
+                     ts.transaction_id AS transaction_id,
+                     ts.token_hash AS token_hash,
+                     ts.status AS session_status,
+                     ts.expires_at AS expires_at,
+                     ts.revoked_at AS revoked_at,
+                     ts.last_accessed_at AS last_accessed_at,
+                     c.id AS certificate_id,
+                     c.certificate_code AS certificate_code,
+                     c.version AS certificate_version,
+                     c.canonical_payload AS canonical_payload,
+                     c.payload_sha256 AS payload_sha256,
+                     c.signature_b64 AS signature_b64,
+                     c.signing_key_id AS signing_key_id,
+                     c.issued_at AS issued_at,
+                     s.name AS store_name,
+                     s.city AS store_city,
+                     t.transaction_code AS transaction_code,
+                     t.transaction_type AS transaction_type,
+                     t.status AS transaction_status,
+                     t.net_settlement_inr AS net_settlement_inr,
+                     t.is_demo AS is_demo
+                   FROM transaction_sessions ts
+                   JOIN certificates c ON c.transaction_id = ts.transaction_id AND c.store_id = ts.store_id
+                   JOIN stores s ON s.id = ts.store_id
+                   JOIN transactions t ON t.id = ts.transaction_id
+                   WHERE ts.token_hash = ?
+                   ORDER BY c.issued_at DESC
+                   LIMIT 1""",
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            data["is_demo"] = bool(data.get("is_demo", 0))
+            return data
+
+    def revoke_transaction_session(
+        self, store_id: str, session_id_or_token_hash: str
+    ) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """UPDATE transaction_sessions
+                   SET status = 'REVOKED', revoked_at = ?
+                   WHERE store_id = ? AND (id = ? OR token_hash = ?)""",
+                (now, store_id, session_id_or_token_hash, session_id_or_token_hash),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM transaction_sessions WHERE store_id = ? AND (id = ? OR token_hash = ?)",
+                (store_id, session_id_or_token_hash, session_id_or_token_hash),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def touch_transaction_session(self, session_id: str, accessed_at: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE transaction_sessions SET last_accessed_at = ? WHERE id = ?",
+                (accessed_at, session_id),
+            )
+
+    # --- Customers, Orders, Invoices & Payments (Phase 5) ---
+    def create_customer(self, customer: Dict[str, Any]) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO customers (id, store_id, display_name, phone_masked, preferred_language, created_at, updated_at)
+                   VALUES (:id, :store_id, :display_name, :phone_masked, :preferred_language, :created_at, :updated_at)""",
+                customer,
+            )
+        return self.get_customer(customer["store_id"], customer["id"]) or customer
+
+    def list_customers(self, store_id: str, search: Optional[str] = None) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM customers WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (display_name LIKE ? OR IFNULL(phone_masked, '') LIKE ?)"
+            params.extend([like, like])
+        query += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_customer(self, store_id: str, customer_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM customers WHERE store_id = ? AND id = ?",
+                (store_id, customer_id),
+            ).fetchone()
+            if not row:
+                return None
+            cust = dict(row)
+            cust["transactions"] = [
+                dict(t)
+                for t in conn.execute(
+                    "SELECT id, transaction_code, transaction_type, status, net_settlement_inr, created_at FROM transactions WHERE store_id = ? AND customer_id = ? ORDER BY created_at DESC",
+                    (store_id, customer_id),
+                ).fetchall()
+            ]
+            cust["orders"] = [
+                dict(o)
+                for o in conn.execute(
+                    "SELECT id, order_code, title, status, purity_karat, estimated_weight_g, due_date, created_at FROM orders WHERE store_id = ? AND customer_id = ? ORDER BY created_at DESC",
+                    (store_id, customer_id),
+                ).fetchall()
+            ]
+            cust["invoices"] = [
+                dict(inv)
+                for inv in conn.execute(
+                    "SELECT id, invoice_number, status, net_payable_inr, paid_amount_inr, outstanding_balance_inr, created_at FROM invoices WHERE store_id = ? AND customer_id = ? ORDER BY created_at DESC",
+                    (store_id, customer_id),
+                ).fetchall()
+            ]
+            return cust
+
+    def update_customer(
+        self, store_id: str, customer_id: str, updates: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """UPDATE customers
+                   SET display_name = COALESCE(:display_name, display_name),
+                       phone_masked = COALESCE(:phone_masked, phone_masked),
+                       preferred_language = COALESCE(:preferred_language, preferred_language),
+                       updated_at = :updated_at
+                   WHERE store_id = :store_id AND id = :customer_id""",
+                {
+                    "display_name": updates.get("display_name"),
+                    "phone_masked": updates.get("phone_masked"),
+                    "preferred_language": updates.get("preferred_language"),
+                    "updated_at": now,
+                    "store_id": store_id,
+                    "customer_id": customer_id,
+                },
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_customer(store_id, customer_id)
+
+    def _hydrate_order(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
+        order = dict(row)
+        order["events"] = [
+            dict(e)
+            for e in conn.execute(
+                "SELECT * FROM order_events WHERE order_id = ? ORDER BY created_at ASC",
+                (order["id"],),
+            ).fetchall()
+        ]
+        return order
+
+    def create_order_atomic(
+        self,
+        order: Dict[str, Any],
+        event: Dict[str, Any],
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """INSERT INTO orders (
+                     id, store_id, order_code, customer_id, karigar_job_card_id, inventory_item_id,
+                     title, metal_type, purity_karat, estimated_weight_g, wastage_allowance_g,
+                     quoted_rate_per_gram_inr, due_date, status, notes, created_by, created_at, updated_at
+                   ) VALUES (
+                     :id, :store_id, :order_code, :customer_id, :karigar_job_card_id, :inventory_item_id,
+                     :title, :metal_type, :purity_karat, :estimated_weight_g, :wastage_allowance_g,
+                     :quoted_rate_per_gram_inr, :due_date, :status, :notes, :created_by, :created_at, :updated_at
+                   )""",
+                order,
+            )
+            conn.execute(
+                """INSERT INTO order_events (id, store_id, order_id, event_type, from_status, to_status, actor_id, actor_role, note, created_at)
+                   VALUES (:id, :store_id, :order_id, :event_type, :from_status, :to_status, :actor_id, :actor_role, :note, :created_at)""",
+                event,
+            )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, order["store_id"], ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_order(order["store_id"], order["id"]) or order
+
+    def list_orders(
+        self,
+        store_id: str,
+        status: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM orders WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if status and status != "ALL":
+            query += " AND status = ?"
+            params.append(status)
+        if customer_id:
+            query += " AND customer_id = ?"
+            params.append(customer_id)
+        if search:
+            like = f"%{search.strip()}%"
+            query += " AND (order_code LIKE ? OR title LIKE ?)"
+            params.extend([like, like])
+        query += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [self._hydrate_order(conn, r) for r in rows]
+
+    def get_order(self, store_id: str, order_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM orders WHERE store_id = ? AND (id = ? OR order_code = ?)",
+                (store_id, order_id, order_id),
+            ).fetchone()
+            if not row:
+                return None
+            return self._hydrate_order(conn, row)
+
+    def update_order_atomic(
+        self,
+        store_id: str,
+        order_id: str,
+        updates: Dict[str, Any],
+        event: Dict[str, Any],
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """UPDATE orders
+                   SET status = COALESCE(:status, status),
+                       karigar_job_card_id = COALESCE(:karigar_job_card_id, karigar_job_card_id),
+                       inventory_item_id = COALESCE(:inventory_item_id, inventory_item_id),
+                       due_date = COALESCE(:due_date, due_date),
+                       notes = COALESCE(:notes, notes),
+                       updated_at = :updated_at
+                   WHERE store_id = :store_id AND id = :order_id""",
+                {
+                    "status": updates.get("status"),
+                    "karigar_job_card_id": updates.get("karigar_job_card_id"),
+                    "inventory_item_id": updates.get("inventory_item_id"),
+                    "due_date": updates.get("due_date"),
+                    "notes": updates.get("notes"),
+                    "updated_at": updates["updated_at"],
+                    "store_id": store_id,
+                    "order_id": order_id,
+                },
+            )
+            conn.execute(
+                """INSERT INTO order_events (id, store_id, order_id, event_type, from_status, to_status, actor_id, actor_role, note, created_at)
+                   VALUES (:id, :store_id, :order_id, :event_type, :from_status, :to_status, :actor_id, :actor_role, :note, :created_at)""",
+                event,
+            )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_order(store_id, order_id) or {}
+
+    def _hydrate_invoice(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
+        inv = dict(row)
+        items = []
+        for it in conn.execute(
+            "SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY created_at ASC",
+            (inv["id"],),
+        ).fetchall():
+            d = dict(it)
+            try:
+                d["calculation_metadata"] = json.loads(d.get("calculation_metadata") or "{}")
+            except Exception:
+                d["calculation_metadata"] = {}
+            items.append(d)
+        inv["items"] = items
+        inv["payments"] = [
+            dict(p)
+            for p in conn.execute(
+                "SELECT * FROM payments WHERE invoice_id = ? ORDER BY created_at ASC",
+                (inv["id"],),
+            ).fetchall()
+        ]
+        return inv
+
+    def create_invoice_atomic(
+        self,
+        invoice: Dict[str, Any],
+        items: List[Dict[str, Any]],
+        ledger_bundle: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """INSERT INTO invoices (
+                     id, store_id, invoice_number, customer_id, order_id, supply_scope, billing_mode,
+                     subtotal_inr, discount_inr, taxable_value_inr, cgst_inr, sgst_inr, igst_inr,
+                     gst_total_inr, gst_policy_version, gross_total_inr, exchange_credit_inr,
+                     net_payable_inr, paid_amount_inr, refunded_amount_inr, outstanding_balance_inr,
+                     status, notes, created_by, created_at, updated_at
+                   ) VALUES (
+                     :id, :store_id, :invoice_number, :customer_id, :order_id, :supply_scope, :billing_mode,
+                     :subtotal_inr, :discount_inr, :taxable_value_inr, :cgst_inr, :sgst_inr, :igst_inr,
+                     :gst_total_inr, :gst_policy_version, :gross_total_inr, :exchange_credit_inr,
+                     :net_payable_inr, :paid_amount_inr, :refunded_amount_inr, :outstanding_balance_inr,
+                     :status, :notes, :created_by, :created_at, :updated_at
+                   )""",
+                invoice,
+            )
+            for it in items:
+                conn.execute(
+                    """INSERT INTO invoice_items (
+                         id, store_id, invoice_id, inventory_item_id, description, purity_karat,
+                         gold_weight_g, wastage_g, applicable_rate_per_gram_inr, rate_status,
+                         making_charge_type, making_charge_value, making_charges_inr, other_charges_inr,
+                         stone_value_inr, line_taxable_inr, line_gst_inr, line_total_inr,
+                         calculation_metadata, created_at
+                       ) VALUES (
+                         :id, :store_id, :invoice_id, :inventory_item_id, :description, :purity_karat,
+                         :gold_weight_g, :wastage_g, :applicable_rate_per_gram_inr, :rate_status,
+                         :making_charge_type, :making_charge_value, :making_charges_inr, :other_charges_inr,
+                         :stone_value_inr, :line_taxable_inr, :line_gst_inr, :line_total_inr,
+                         :calculation_metadata, :created_at
+                       )""",
+                    it,
+                )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, invoice["store_id"], ledger_bundle)
+
+        self._run_atomic(_op)
+        return self.get_invoice(invoice["store_id"], invoice["id"]) or invoice
+
+    def list_invoices(
+        self,
+        store_id: str,
+        customer_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM invoices WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if customer_id:
+            query += " AND customer_id = ?"
+            params.append(customer_id)
+        if status and status != "ALL":
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [self._hydrate_invoice(conn, r) for r in rows]
+
+    def get_invoice(self, store_id: str, invoice_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM invoices WHERE store_id = ? AND (id = ? OR invoice_number = ?)",
+                (store_id, invoice_id, invoice_id),
+            ).fetchone()
+            if not row:
+                return None
+            return self._hydrate_invoice(conn, row)
+
+    def get_payment_by_idempotency(
+        self, store_id: str, invoice_id: str, idempotency_key: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM payments WHERE store_id = ? AND invoice_id = ? AND idempotency_key = ?",
+                (store_id, invoice_id, idempotency_key),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def record_payment_or_refund_atomic(
+        self,
+        store_id: str,
+        invoice_id: str,
+        payment: Dict[str, Any],
+        invoice_updates: Dict[str, Any],
+        ledger_bundle: Optional[Any] = None,
+        idempotency_record: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """INSERT INTO payments (
+                     id, store_id, invoice_id, payment_code, entry_kind, payment_method,
+                     amount_inr, reference_note, idempotency_key, authorized_by, created_by, created_at
+                   ) VALUES (
+                     :id, :store_id, :invoice_id, :payment_code, :entry_kind, :payment_method,
+                     :amount_inr, :reference_note, :idempotency_key, :authorized_by, :created_by, :created_at
+                   )""",
+                payment,
+            )
+            conn.execute(
+                """UPDATE invoices
+                   SET paid_amount_inr = :paid_amount_inr,
+                       refunded_amount_inr = :refunded_amount_inr,
+                       outstanding_balance_inr = :outstanding_balance_inr,
+                       status = :status,
+                       updated_at = :updated_at
+                   WHERE store_id = :store_id AND id = :invoice_id""",
+                {**invoice_updates, "store_id": store_id, "invoice_id": invoice_id},
+            )
+            if ledger_bundle:
+                self._apply_ledger_bundle_in_conn(conn, store_id, ledger_bundle)
+            if idempotency_record:
+                conn.execute(
+                    """INSERT INTO idempotency_keys (
+                         id, store_id, idempotency_key, endpoint, request_sha256,
+                         response_status, response_body, created_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(uuid4()),
+                        idempotency_record["store_id"],
+                        idempotency_record["idempotency_key"],
+                        idempotency_record["endpoint"],
+                        idempotency_record["request_sha256"],
+                        idempotency_record["response_status"],
+                        json.dumps(idempotency_record["response_body"], default=str),
+                        datetime.now(timezone.utc).isoformat(),
+                    ),
+                )
+
+        self._run_atomic(_op)
+        return self.get_invoice(store_id, invoice_id) or {}

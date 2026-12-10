@@ -33,7 +33,11 @@ class Settings(BaseSettings):
     fairness_deduction_threshold_pct: Decimal = Field(default=Decimal("5.0"))
     fairness_gst_tolerance_inr: Decimal = Field(default=Decimal("1.00"))
 
-    # Supabase (optional in local demo mode; mandatory for production cloud persistence)
+    # Supabase / PostgreSQL (optional in local SQLite mode; mandatory for production cloud persistence)
+    database_url: str = Field(default="")
+    pg_pool_min_size: int = Field(default=1, ge=1, le=20)
+    pg_pool_max_size: int = Field(default=10, ge=1, le=100)
+    pg_pool_timeout_seconds: float = Field(default=5.0, gt=0.0)
     supabase_url: str = Field(default="")
     supabase_anon_key: str = Field(default="")
     supabase_service_role_key: str = Field(default="")
@@ -64,11 +68,17 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
 
     @property
+    def postgres_configured(self) -> bool:
+        return bool(self.database_url.strip())
+
+    @property
     def supabase_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_role_key)
 
     @property
     def db_mode(self) -> str:
+        if self.postgres_configured:
+            return "postgres"
         return "supabase" if self.supabase_configured else "sqlite"
 
     @property

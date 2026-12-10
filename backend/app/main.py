@@ -12,7 +12,9 @@ from fastapi.responses import JSONResponse
 from app.core.config import get_settings
 from app.core.security import AuthPrincipal, require_roles
 from app.db import get_repository
-from app.routers import auth, dashboard, exchange, inventory, rates
+from app.routers import analytics, auth, billing, customers, dashboard, exchange, inventory, jobs, ledger, orders, rates, verify
+from app.services.ledger import LedgerService
+from app.services.ledger_stub import set_ledger_service
 
 _START_TIME = time.monotonic()
 
@@ -29,12 +31,16 @@ def _map_status_to_error_code(status_code: int) -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    get_repository()
-    yield
+    repo = get_repository()
+    try:
+        yield
+    finally:
+        repo.close()
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    set_ledger_service(LedgerService())
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
@@ -131,6 +137,13 @@ def create_app() -> FastAPI:
     app.include_router(rates.router, prefix=settings.api_v1_prefix)
     app.include_router(exchange.router, prefix=settings.api_v1_prefix)
     app.include_router(inventory.router, prefix=settings.api_v1_prefix)
+    app.include_router(jobs.router, prefix=settings.api_v1_prefix)
+    app.include_router(customers.router, prefix=settings.api_v1_prefix)
+    app.include_router(orders.router, prefix=settings.api_v1_prefix)
+    app.include_router(billing.router, prefix=settings.api_v1_prefix)
+    app.include_router(ledger.router, prefix=settings.api_v1_prefix)
+    app.include_router(verify.router, prefix=settings.api_v1_prefix)
+    app.include_router(analytics.router, prefix=settings.api_v1_prefix)
     app.include_router(dashboard.router, prefix=settings.api_v1_prefix)
 
     return app

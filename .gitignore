@@ -35,6 +35,7 @@ frontend/.env.local
 
 # Testing & Logs
 .pytest_cache/
+.test-dist/
 .coverage
 htmlcov/
 *.log
