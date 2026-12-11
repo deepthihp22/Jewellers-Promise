@@ -4,15 +4,19 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[4px] text-[12px] font-medium tracking-[0.02em] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#9a7b3e] disabled:pointer-events-none disabled:opacity-45',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[8px] text-[12px] font-medium transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#d4af37] disabled:pointer-events-none disabled:opacity-45',
   {
     variants: {
       variant: {
-        default: 'bg-[#1c1a17] text-[#fbf9f4] border border-[#1c1a17] hover:bg-[#35312b]',
-        secondary: 'bg-transparent text-[#1c1a17] border border-[#c9bea8] hover:bg-[#efe9dc] hover:border-[#9a7b3e]',
-        outline: 'bg-[#fdfcf8] text-[#1c1a17] border border-[#d5cbb8] hover:bg-[#f6f2e9]',
-        ghost: 'text-[#5b554c] hover:bg-[#efe9dc] hover:text-[#1c1a17]',
-        oxblood: 'bg-[#6b2737] text-[#fbf9f4] border border-[#6b2737] hover:bg-[#541d2a]',
+        default:
+          'bg-gradient-to-br from-[#ebd07c] to-[#c99d32] text-[#0e0e11] border border-[#f5e098]/70 font-semibold hover:brightness-105',
+        secondary:
+          'bg-white/[0.04] text-[#f5f3ee] border border-white/[0.12] hover:bg-white/[0.08] hover:border-[#d4af37]/45',
+        outline:
+          'bg-transparent text-[#d8d4cc] border border-white/[0.12] hover:bg-white/[0.05] hover:border-[#d4af37]/45',
+        ghost: 'text-[#9e9990] hover:bg-white/[0.05] hover:text-[#f5f3ee]',
+        oxblood:
+          'bg-[#7a1e34] text-[#fff5f6] border border-[#e08094]/30 hover:bg-[#8c233a]',
       },
       size: {
         default: 'h-9 px-4 py-2',

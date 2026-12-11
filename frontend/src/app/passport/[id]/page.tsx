@@ -1,25 +1,47 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, Award, CheckCircle2, Printer, ShieldCheck } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft, Award, Printer, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
-import { APP_BASE_URL } from '@/lib/api';
-import { useDemoStore } from '@/lib/demo-store';
+import { fetchInventory } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { formatGrams } from '@/lib/utils';
+
+const OrnamentShowcase3D = dynamic(() => import('@/components/three/OrnamentShowcase3D'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-[240px] w-full items-center justify-center rounded-xl border border-white/[0.08] bg-[#0b0b0e] font-mono text-[10px] uppercase text-[#98938a]">
+      Loading 3D Showcase...
+    </div>
+  ),
+});
 
 export default function DigitalGoldPassportDetailPage() {
   const params = useParams<{ id: string }>();
-  const { inventory, receipts } = useDemoStore();
-  const item = inventory.find((i) => i.id === params?.id) || inventory[0];
-  const sampleToken = receipts[0]?.verification_token || 'demo-token-8841';
+  const { token } = useAuth();
+
+  const invQuery = useQuery({
+    queryKey: ['passport-detail-inv', token],
+    queryFn: () => fetchInventory(token!),
+    enabled: Boolean(token),
+    retry: 0,
+  });
+
+  const items = invQuery.data?.items || [];
+  const item = items.find((i) => i.id === params?.id) || items[0];
+
+  if (invQuery.isLoading) {
+    return <div className="atelier-surface p-8 text-[12px] text-[#98938a]">Loading ornament passport...</div>;
+  }
 
   if (!item) {
     return (
       <div className="atelier-surface p-8 text-center">
-        <div className="font-editorial text-[22px] font-semibold">Passport record not found</div>
+        <div className="font-editorial text-[22px] font-medium text-[#f5f3ee]">Passport record not found</div>
         <Button variant="secondary" className="mt-4" asChild>
           <Link href="/passport">Return to Passports</Link>
         </Button>
@@ -32,29 +54,41 @@ export default function DigitalGoldPassportDetailPage() {
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <Button variant="secondary" size="sm" asChild>
           <Link href="/passport">
-            <ArrowLeft size={13} /> All Digital Gold Passports
+            <ArrowLeft size={13} /> All Passports
           </Link>
         </Button>
-        <Button variant="secondary" size="sm" onClick={() => window.print()}>
-          <Printer size={13} /> Print Archival Passport
+        <Button size="sm" onClick={() => window.print()}>
+          <Printer size={13} /> Print Passport
         </Button>
       </div>
 
-      {/* Archival Certificate Frame */}
-      <article className="atelier-frame mx-auto max-w-[920px] p-8 md:p-12">
-        <div className="hairline-b flex flex-wrap items-start justify-between gap-4 pb-6">
+      {/* 3D Ornament Showcase */}
+      <div className="no-print mx-auto max-w-[920px]">
+        <OrnamentShowcase3D
+          category={item.category}
+          karat={item.purity_karat}
+          heightClass="h-[240px]"
+          caption={`${item.name} · ${item.purity_karat} (${formatGrams(Number(item.net_weight_g))})`}
+        />
+      </div>
+
+      {/* Printable Archival Certificate */}
+      <article className="archival-sheet mx-auto max-w-[920px] p-8 md:p-12">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#d8cfc0] pb-6">
           <div>
-            <div className="eyebrow text-[#9a7b3e]">MEENA HERITAGE ATELIER · DIGITAL GOLD PASSPORT</div>
-            <h1 className="font-editorial mt-2 text-[34px] font-semibold leading-tight md:text-[42px]">
+            <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#9a7b3e]">
+              JEWELLERS PROMISE · DIGITAL GOLD PASSPORT
+            </div>
+            <h1 className="font-editorial mt-2 text-[34px] font-semibold leading-tight text-[#18181b] md:text-[42px]">
               {item.name}
             </h1>
             <div className="mono mt-2 text-[11px] text-[#6e685f]">
-              ITEM ID: {item.sku} · CERTIFICATE REF: CERT-PASS-{item.sku.slice(-4)} · DEMO RECORD
+              ITEM SKU: {item.sku} · LOCATION: {item.location}
             </div>
           </div>
           <div className="flex flex-col items-end gap-2">
-            <div className="flex h-12 w-12 items-center justify-center border border-[#9a7b3e] bg-[#f8f3e8] text-[#6b2737]">
-              <Award size={22} />
+            <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#9a7b3e] bg-[#f8f3e8] text-[#6b2737]">
+              <Award size={20} />
             </div>
             <Pill tone={item.lifecycle_status === 'IN_STOCK' ? 'forest' : 'oxblood'}>
               {item.lifecycle_status.replace('_', ' ')}
@@ -62,71 +96,44 @@ export default function DigitalGoldPassportDetailPage() {
           </div>
         </div>
 
-        {/* Specifications Grid */}
         <div className="grid gap-6 border-b border-[#ddd4c2] py-6 sm:grid-cols-2 lg:grid-cols-4">
           <div>
-            <div className="eyebrow">METAL &amp; PURITY</div>
-            <div className="font-editorial mt-1 text-[24px] font-semibold">
+            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7c7468]">METAL &amp; PURITY</div>
+            <div className="font-editorial mt-1 text-[24px] font-semibold text-[#18181b]">
               {item.purity_karat} {item.metal_type}
             </div>
-            <div className="mono text-[10px] text-[#6e685f]">Fineness {item.purity_fineness.toFixed(3)}</div>
+            <div className="mono text-[10px] text-[#6e685f]">
+              Fineness {Number(item.purity_fineness).toFixed(3)}
+            </div>
           </div>
           <div>
-            <div className="eyebrow">GROSS / STONE WEIGHT</div>
-            <div className="font-editorial tabular-nums mt-1 text-[24px] font-semibold">
-              {formatGrams(item.gross_weight_g)}
+            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7c7468]">GROSS / STONE</div>
+            <div className="font-editorial tabular-nums mt-1 text-[24px] font-semibold text-[#18181b]">
+              {formatGrams(Number(item.gross_weight_g))}
             </div>
-            <div className="mono text-[10px] text-[#6e685f]">Stone: {formatGrams(item.stone_weight_g)}</div>
+            <div className="mono text-[10px] text-[#6e685f]">
+              Stone: {formatGrams(Number(item.stone_weight_g))}
+            </div>
           </div>
           <div>
-            <div className="eyebrow">NET GOLD WEIGHT</div>
-            <div className="font-editorial tabular-nums mt-1 text-[24px] font-semibold text-[#9a7b3e]">
-              {formatGrams(item.net_weight_g)}
+            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7c7468]">NET GOLD WEIGHT</div>
+            <div className="font-editorial tabular-nums mt-1 text-[24px] font-semibold text-[#6b2737]">
+              {formatGrams(Number(item.net_weight_g))}
             </div>
-            <div className="mono text-[10px] text-[#6e685f]">Category: {item.category}</div>
           </div>
           <div>
-            <div className="eyebrow">HUID RECORD</div>
-            <div className="mono mt-1 text-[20px] font-semibold">{item.huid || 'NOT PROVIDED'}</div>
-            <div className="mt-1 text-[10px] text-[#6e685f]">
-              {item.huid ? 'Format valid · Verify externally in BIS CARE' : 'No HUID recorded'}
-            </div>
+            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7c7468]">HUID SYNTAX</div>
+            <div className="mono mt-2 text-[15px] font-semibold text-[#18181b]">{item.huid || 'Not Provided'}</div>
+            <div className="mono text-[10px] text-[#6e685f]">{item.huid_status}</div>
           </div>
         </div>
 
-        {/* Custody & Provenance + QR Seal */}
-        <div className="grid gap-8 pt-6 md:grid-cols-[1.4fr_.6fr]">
-          <div>
-            <div className="eyebrow mb-3 text-[#9a7b3e]">CUSTODY &amp; EVENT CHRONOLOGY</div>
-            <div className="space-y-3">
-              {item.history.map((h, idx) => (
-                <div key={idx} className="border-l-2 border-[#9a7b3e] pl-3.5">
-                  <div className="flex items-center gap-2 text-[11px] font-semibold">
-                    <CheckCircle2 size={12} className="text-[#2e5a44]" />
-                    <span>
-                      {h.from_status ? `${h.from_status} → ${h.to_status}` : `Registered as ${h.to_status}`}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[12px] text-[#554e44]">{h.note}</div>
-                  <div className="mono mt-0.5 text-[10px] text-[#7c7468]">
-                    {new Date(h.at).toLocaleString()} · Location: {item.location}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-col items-center justify-center border border-[#d8cfc0] bg-[#f6f2e9] p-5 text-center">
-            <div className="border border-[#d8cfc0] bg-white p-2.5">
-              <QRCodeSVG value={`${APP_BASE_URL}/verify/${sampleToken}`} size={104} level="M" />
-            </div>
-            <div className="mt-3 flex items-center gap-1.5 text-[11px] font-semibold">
-              <ShieldCheck size={13} className="text-[#2e5a44]" /> Verifiable QR Seal
-            </div>
-            <p className="mt-1 text-[10px] leading-relaxed text-[#6e685f]">
-              HUID format validation does not constitute external BIS hallmark verification.
-            </p>
-          </div>
+        <div className="mt-6 flex items-start gap-2.5 rounded-lg border border-[#d8cfc0] bg-[#f8f3e8] p-4 text-[11px] text-[#554e44]">
+          <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[#9a7b3e]" />
+          <span>
+            HUID status reflects local 6-character syntax validation only and does not claim external BIS API
+            verification unless explicitly verified by an authorised source.
+          </span>
         </div>
       </article>
     </div>

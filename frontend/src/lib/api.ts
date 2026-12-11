@@ -1,4 +1,28 @@
-import { ApiHealthResponse } from './types';
+import {
+  AnalyticsOverviewResponse,
+  ApiHealthResponse,
+  AuthPrincipal,
+  BackendInventoryRecord,
+  BackendJobCard,
+  BackendLedgerEntry,
+  CustomerRecord,
+  DashboardSummaryResponse,
+  DemoLoginResponse,
+  ExchangeQuoteResponse,
+  ExchangeTransactionCreateResponse,
+  ExchangeTransactionRecord,
+  FindingCategory,
+  GoldRateRecord,
+  InvoiceRecord,
+  LedgerCheckpoint,
+  LedgerVerifyResponse,
+  OrderRecord,
+  OrderStatus,
+  PaymentMethod,
+  PublicVerifyResponse,
+  AnalyticsFinding,
+  UserRole,
+} from './types';
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:8000/api/v1';
@@ -6,40 +30,541 @@ export const API_BASE_URL =
 export const APP_BASE_URL =
   process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
 
-export async function fetchApiHealth(): Promise<ApiHealthResponse> {
-  const res = await fetch(`${API_BASE_URL}/health`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) {
-    throw new Error(`API health check failed (${res.status})`);
+export class ApiError extends Error {
+  status: number;
+  errorCode: string;
+  detail: string;
+
+  constructor(status: number, detail: string, errorCode = 'API_ERROR') {
+    super(detail);
+    this.status = status;
+    this.detail = detail;
+    this.errorCode = errorCode;
   }
-  return res.json();
 }
 
-export async function postExchangeQuote(payload: Record<string, unknown>, token?: string) {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
+export function makeIdempotencyKey(prefix = 'idem'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
-  const res = await fetch(`${API_BASE_URL}/exchange/quote`, {
-    method: 'POST',
+async function apiFetch<T>(
+  path: string,
+  options: {
+    method?: string;
+    token?: string | null;
+    body?: unknown;
+    idempotencyKey?: string;
+  } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+  if (options.idempotencyKey) {
+    headers['Idempotency-Key'] = options.idempotencyKey;
+  }
+
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    method: options.method || 'GET',
     headers,
-    body: JSON.stringify(payload),
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Exchange quote request failed');
+
+  if (res.status === 204) {
+    return undefined as T;
   }
-  return res.json();
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      data.detail || `Request failed (${res.status})`,
+      data.error_code || 'API_ERROR'
+    );
+  }
+  return data as T;
 }
 
-export async function fetchPublicVerification(token: string) {
-  const res = await fetch(`${API_BASE_URL}/verify/${encodeURIComponent(token)}`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
+// Health & Auth
+export async function fetchApiHealth(): Promise<ApiHealthResponse> {
+  return apiFetch<ApiHealthResponse>('/health');
+}
+
+export async function demoLogin(
+  email: string,
+  role: UserRole,
+  storeId?: string,
+  fullName?: string
+): Promise<DemoLoginResponse> {
+  return apiFetch<DemoLoginResponse>('/auth/demo-login', {
+    method: 'POST',
+    body: {
+      email,
+      role,
+      ...(storeId ? { store_id: storeId } : {}),
+      ...(fullName ? { full_name: fullName } : {}),
+    },
   });
-  if (!res.ok) {
-    throw new Error(`Verification lookup failed (${res.status})`);
+}
+
+export async function fetchMe(token: string): Promise<AuthPrincipal> {
+  return apiFetch<AuthPrincipal>('/auth/me', { token });
+}
+
+export async function setMyPin(token: string, pin: string): Promise<void> {
+  return apiFetch<void>('/auth/pin', {
+    method: 'POST',
+    token,
+    body: { pin },
+  });
+}
+
+// Dashboard & Gold Rates
+export async function fetchDashboardSummary(token: string): Promise<DashboardSummaryResponse> {
+  return apiFetch<DashboardSummaryResponse>('/dashboard/summary', { token });
+}
+
+export async function fetchGoldRates(
+  token: string
+): Promise<{ items: GoldRateRecord[]; is_demo: boolean }> {
+  return apiFetch('/rates', { token });
+}
+
+export async function postManualGoldRate(
+  token: string,
+  payload: {
+    purity_karat: '24K' | '22K' | '18K' | '14K' | '9K';
+    rate_per_gram: string;
+    override_reason: string;
   }
-  return res.json();
+): Promise<GoldRateRecord> {
+  return apiFetch<GoldRateRecord>('/rates/manual', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+// Gold Exchange
+export async function postExchangeQuote(
+  payload: Record<string, unknown>,
+  token?: string
+): Promise<ExchangeQuoteResponse> {
+  return apiFetch<ExchangeQuoteResponse>('/exchange/quote', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function postExchangeTransaction(
+  token: string,
+  payload: Record<string, unknown>,
+  idempotencyKey: string
+): Promise<ExchangeTransactionCreateResponse> {
+  return apiFetch<ExchangeTransactionCreateResponse>('/exchange/transactions', {
+    method: 'POST',
+    token,
+    idempotencyKey,
+    body: payload,
+  });
+}
+
+export async function fetchExchangeTransactions(
+  token: string
+): Promise<{ items: ExchangeTransactionRecord[]; total: number; demo_data_included: boolean }> {
+  return apiFetch('/exchange/transactions', { token });
+}
+
+export async function fetchExchangeTransaction(
+  token: string,
+  id: string
+): Promise<Record<string, unknown>> {
+  return apiFetch(`/exchange/transactions/${encodeURIComponent(id)}`, { token });
+}
+
+// Inventory
+export async function fetchInventory(
+  token: string,
+  params?: { search?: string; status?: string; karat?: string; category?: string }
+): Promise<{ items: BackendInventoryRecord[]; total: number; demo_data_included: boolean }> {
+  const qs = new URLSearchParams();
+  if (params?.search) qs.set('search', params.search);
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params?.karat && params.karat !== 'ALL') qs.set('karat', params.karat);
+  if (params?.category) qs.set('category', params.category);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/inventory${query}`, { token });
+}
+
+export async function createInventoryItemApi(
+  token: string,
+  payload: {
+    sku: string;
+    name: string;
+    category: string;
+    metal_type?: 'GOLD' | 'SILVER' | 'PLATINUM';
+    purity_karat: '24K' | '22K' | '18K' | '14K' | '9K';
+    purity_fineness?: string;
+    gross_weight_g: string;
+    stone_weight_g: string;
+    huid?: string | null;
+    supplier?: string | null;
+    purchase_cost_inr?: string | null;
+    location: string;
+    lifecycle_status?: string;
+  }
+): Promise<{ item: BackendInventoryRecord; huid_check: Record<string, unknown> }> {
+  return apiFetch('/inventory', { method: 'POST', token, body: payload });
+}
+
+export async function patchInventoryStatusApi(
+  token: string,
+  itemId: string,
+  payload: { lifecycle_status: string; note?: string }
+): Promise<BackendInventoryRecord> {
+  return apiFetch(`/inventory/${encodeURIComponent(itemId)}/status`, {
+    method: 'PATCH',
+    token,
+    body: payload,
+  });
+}
+
+// Karigar Jobs
+export async function fetchJobs(
+  token: string,
+  params?: { status?: string; search?: string; limit?: number; offset?: number }
+): Promise<{ items: BackendJobCard[]; total: number; demo_data_included: boolean }> {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.offset) qs.set('offset', String(params.offset));
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/jobs${query}`, { token });
+}
+
+export async function createJobCardApi(
+  token: string,
+  payload: {
+    karigar_name: string;
+    karigar_user_id?: string | null;
+    inventory_item_id?: string | null;
+    design_name: string;
+    purity_karat: '24K' | '22K' | '18K' | '14K' | '9K';
+    quantity?: number;
+    issued_gold_g: string;
+    expected_min_g: string;
+    expected_max_g: string;
+    wastage_allowance_g: string;
+    labour_rate_inr: string;
+    due_date?: string | null;
+    request_confirmation?: boolean;
+  }
+): Promise<BackendJobCard> {
+  return apiFetch('/jobs', { method: 'POST', token, body: payload });
+}
+
+export async function submitJobConfirmationApi(
+  token: string,
+  jobId: string,
+  payload: {
+    pin: string;
+    handover_type?: 'ISSUE_HANDOVER' | 'INTERMEDIATE_HANDOVER' | 'RETURN_HANDOVER';
+    handover_ref?: string;
+    note?: string;
+  }
+): Promise<BackendJobCard> {
+  return apiFetch(`/jobs/${encodeURIComponent(jobId)}/confirmations`, {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function recordIntermediateHandoverApi(
+  token: string,
+  jobId: string,
+  payload: { stage_name: string; alloy_weight_g?: string; note?: string }
+): Promise<BackendJobCard> {
+  return apiFetch(`/jobs/${encodeURIComponent(jobId)}/intermediate-handover`, {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function recordJobReturnApi(
+  token: string,
+  jobId: string,
+  payload: {
+    returned_piece_g: string;
+    recovered_scrap_g: string;
+    documented_process_loss_g: string;
+    measurement_source?: 'MANUAL' | 'CAMERA_READ' | 'MEASURED' | 'IMPORTED' | 'SIMULATED';
+    note?: string;
+  }
+): Promise<BackendJobCard> {
+  return apiFetch(`/jobs/${encodeURIComponent(jobId)}/return`, {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function reconcileJobApi(
+  token: string,
+  jobId: string,
+  payload?: { gold_rate_per_gram_inr?: string; tolerance_g?: string; note?: string }
+): Promise<BackendJobCard> {
+  return apiFetch(`/jobs/${encodeURIComponent(jobId)}/reconcile`, {
+    method: 'POST',
+    token,
+    body: payload || {},
+  });
+}
+
+export async function settleOrDisputeJobApi(
+  token: string,
+  jobId: string,
+  resolution: 'SETTLED' | 'DISPUTED',
+  note?: string
+): Promise<BackendJobCard> {
+  const path = resolution === 'SETTLED' ? 'settle' : 'dispute';
+  return apiFetch(`/jobs/${encodeURIComponent(jobId)}/${path}`, {
+    method: 'POST',
+    token,
+    body: resolution === 'SETTLED' ? { resolution, note } : { note },
+  });
+}
+
+// Customers
+export async function fetchCustomers(
+  token: string,
+  search?: string
+): Promise<{ items: CustomerRecord[]; total: number }> {
+  const qs = search ? `?search=${encodeURIComponent(search)}` : '';
+  return apiFetch(`/customers${qs}`, { token });
+}
+
+export async function createCustomerApi(
+  token: string,
+  payload: { display_name: string; phone?: string | null; preferred_language: 'en' | 'kn' | 'hi' | 'ta' }
+): Promise<CustomerRecord> {
+  return apiFetch('/customers', { method: 'POST', token, body: payload });
+}
+
+export async function updateCustomerApi(
+  token: string,
+  customerId: string,
+  payload: { display_name?: string; phone?: string; preferred_language?: 'en' | 'kn' | 'hi' | 'ta' }
+): Promise<CustomerRecord> {
+  return apiFetch(`/customers/${encodeURIComponent(customerId)}`, {
+    method: 'PATCH',
+    token,
+    body: payload,
+  });
+}
+
+// Orders
+export async function fetchOrders(
+  token: string,
+  params?: { status?: string; customer_id?: string; search?: string }
+): Promise<{ items: OrderRecord[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params?.customer_id) qs.set('customer_id', params.customer_id);
+  if (params?.search) qs.set('search', params.search);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/orders${query}`, { token });
+}
+
+export async function createOrderApi(
+  token: string,
+  payload: {
+    customer_id: string;
+    title: string;
+    metal_type: 'GOLD' | 'SILVER' | 'PLATINUM';
+    purity_karat: '24K' | '22K' | '18K' | '14K' | '9K';
+    estimated_weight_g: string;
+    wastage_allowance_g: string;
+    quoted_rate_per_gram_inr: string;
+    inventory_item_id?: string | null;
+    karigar_job_card_id?: string | null;
+    due_date?: string | null;
+    notes?: string | null;
+    confirm_immediately?: boolean;
+  }
+): Promise<OrderRecord> {
+  return apiFetch('/orders', { method: 'POST', token, body: payload });
+}
+
+export async function updateOrderApi(
+  token: string,
+  orderId: string,
+  payload: { status?: OrderStatus; note?: string; due_date?: string; notes?: string }
+): Promise<OrderRecord> {
+  return apiFetch(`/orders/${encodeURIComponent(orderId)}`, {
+    method: 'PATCH',
+    token,
+    body: payload,
+  });
+}
+
+// Billing, Invoices, Payments & Refunds
+export async function fetchInvoices(
+  token: string,
+  params?: { customer_id?: string; status?: string }
+): Promise<{ items: InvoiceRecord[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.customer_id) qs.set('customer_id', params.customer_id);
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/billing/invoices${query}`, { token });
+}
+
+export async function fetchInvoice(token: string, invoiceId: string): Promise<InvoiceRecord> {
+  return apiFetch(`/billing/invoices/${encodeURIComponent(invoiceId)}`, { token });
+}
+
+export async function createInvoiceApi(
+  token: string,
+  payload: {
+    customer_id: string;
+    order_id?: string | null;
+    supply_scope: 'INTRA_STATE' | 'INTER_STATE';
+    billing_mode: 'STANDARD_NEW_JEWELLERY' | 'SECOND_HAND_MARGIN_RULE_32_5';
+    items: Array<{
+      inventory_item_id?: string | null;
+      description: string;
+      purity_karat: '24K' | '22K' | '18K' | '14K' | '9K';
+      gold_weight_g: string;
+      wastage_g: string;
+      applicable_rate_per_gram_inr: string;
+      rate_status: 'LIVE' | 'CACHED' | 'MANUAL' | 'DEMO';
+      making_charge_type: 'PER_GRAM' | 'PERCENTAGE' | 'FLAT' | 'NONE';
+      making_charge_value: string;
+      other_charges_inr: string;
+      stone_value_inr: string;
+      original_purchase_cost_for_margin_inr?: string | null;
+    }>;
+    discount_inr: string;
+    exchange_credit_inr: string;
+    notes?: string | null;
+  }
+): Promise<InvoiceRecord> {
+  return apiFetch('/billing/invoices', { method: 'POST', token, body: payload });
+}
+
+export async function recordInvoicePaymentApi(
+  token: string,
+  invoiceId: string,
+  payload: { payment_method: PaymentMethod; amount_inr: string; reference_note?: string },
+  idempotencyKey: string
+): Promise<InvoiceRecord> {
+  return apiFetch(`/billing/invoices/${encodeURIComponent(invoiceId)}/payments`, {
+    method: 'POST',
+    token,
+    idempotencyKey,
+    body: payload,
+  });
+}
+
+export async function recordInvoiceRefundApi(
+  token: string,
+  invoiceId: string,
+  payload: { payment_method: PaymentMethod; amount_inr: string; reason: string },
+  idempotencyKey: string
+): Promise<InvoiceRecord> {
+  return apiFetch(`/billing/invoices/${encodeURIComponent(invoiceId)}/refunds`, {
+    method: 'POST',
+    token,
+    idempotencyKey,
+    body: payload,
+  });
+}
+
+// Ledger
+export async function fetchLedgerRecords(
+  token: string,
+  limit = 100,
+  offset = 0
+): Promise<{ items: BackendLedgerEntry[]; total: number }> {
+  return apiFetch(`/ledger/records?limit=${limit}&offset=${offset}`, { token });
+}
+
+export async function appendLedgerRecordApi(
+  token: string,
+  payload: {
+    event_type: string;
+    entity_type: string;
+    entity_id: string;
+    description: string;
+    payload: Record<string, unknown>;
+  }
+): Promise<BackendLedgerEntry> {
+  return apiFetch('/ledger/records', { method: 'POST', token, body: payload });
+}
+
+export async function verifyLedgerChainApi(token: string): Promise<LedgerVerifyResponse> {
+  return apiFetch('/ledger/verify', { token });
+}
+
+export async function createLedgerCheckpointApi(token: string): Promise<LedgerCheckpoint> {
+  return apiFetch('/ledger/checkpoints', { method: 'POST', token });
+}
+
+export async function fetchLedgerCheckpoints(
+  token: string
+): Promise<{ items: LedgerCheckpoint[]; total: number }> {
+  return apiFetch('/ledger/checkpoints', { token });
+}
+
+// Verification (Public & Revocation)
+export async function fetchPublicVerification(token: string): Promise<PublicVerifyResponse> {
+  return apiFetch(`/verify/${encodeURIComponent(token)}`);
+}
+
+export async function revokeVerificationSessionApi(
+  token: string,
+  sessionId: string
+): Promise<{ status: string; session_id: string; revoked_at: string }> {
+  return apiFetch(`/verify/${encodeURIComponent(sessionId)}/revoke`, {
+    method: 'POST',
+    token,
+  });
+}
+
+// Analytics & Reconciliation
+export async function fetchAnalyticsOverview(
+  token: string,
+  since?: string,
+  until?: string
+): Promise<AnalyticsOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (since) qs.set('since', since);
+  if (until) qs.set('until', until);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/analytics/overview${query}`, { token });
+}
+
+export async function fetchAnalyticsReconciliation(
+  token: string,
+  params?: { category?: FindingCategory; severity?: 'LOW' | 'MEDIUM' | 'HIGH'; limit?: number; offset?: number }
+): Promise<{ store_id: string; items: AnalyticsFinding[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.category) qs.set('category', params.category);
+  if (params?.severity) qs.set('severity', params.severity);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.offset) qs.set('offset', String(params.offset));
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/analytics/reconciliation${query}`, { token });
 }

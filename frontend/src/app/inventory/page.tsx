@@ -2,15 +2,21 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Award, CheckCircle2, Plus, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
-import { useDemoStore, validateHuidFormat } from '@/lib/demo-store';
+import { createInventoryItemApi, fetchInventory, patchInventoryStatusApi } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { validateHuidFormat } from '@/lib/demo-store';
 import { InventoryLifecycle } from '@/lib/types';
 import { formatGrams } from '@/lib/utils';
 
 export default function AtelierInventoryPage() {
-  const { inventory, addInventoryItem, updateInventoryStatus } = useDemoStore();
+  const { token, role } = useAuth();
+  const queryClient = useQueryClient();
+  const canMutate = ['owner', 'manager', 'staff'].includes(role);
+
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [purityFilter, setPurityFilter] = useState<string>('ALL');
@@ -28,16 +34,59 @@ export default function AtelierInventoryPage() {
 
   const huidPreview = validateHuidFormat(huid);
 
-  const filtered = inventory.filter((item) => {
-    const matchesSearch = `${item.name} ${item.sku} ${item.huid || ''} ${item.category}`
-      .toLowerCase()
-      .includes(search.toLowerCase());
-    const matchesStatus = statusFilter === 'ALL' || item.lifecycle_status === statusFilter;
-    const matchesPurity = purityFilter === 'ALL' || item.purity_karat === purityFilter;
-    return matchesSearch && matchesStatus && matchesPurity;
+  const invQuery = useQuery({
+    queryKey: ['inventory', token, search, statusFilter, purityFilter],
+    queryFn: () =>
+      fetchInventory(token!, {
+        search: search.trim() || undefined,
+        status: statusFilter,
+        karat: purityFilter,
+      }),
+    enabled: Boolean(token),
+    retry: 0,
   });
 
-  const handleAdd = async (e: React.FormEvent) => {
+  const createMutation = useMutation({
+    mutationFn: () =>
+      createInventoryItemApi(token!, {
+        sku: sku.trim().toUpperCase(),
+        name: name.trim(),
+        category,
+        metal_type: 'GOLD',
+        purity_karat: karat,
+        gross_weight_g: grossWeight,
+        stone_weight_g: stoneWeight || '0',
+        huid: huid.trim() || null,
+        supplier: 'Store Stock Entry',
+        location: location.trim() || 'Main Vault',
+        lifecycle_status: 'IN_STOCK',
+      }),
+    onSuccess: () => {
+      setSku('');
+      setName('');
+      setHuid('');
+      setShowAdd(false);
+      setFormError(null);
+      void queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-inventory'] });
+    },
+    onError: (err) => setFormError(err instanceof Error ? err.message : 'Failed to create item'),
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: ({ id, nextStatus }: { id: string; nextStatus: InventoryLifecycle }) =>
+      patchInventoryStatusApi(token!, id, {
+        lifecycle_status: nextStatus,
+        note: `Updated to ${nextStatus}`,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-inventory'] });
+    },
+    onError: (err) => setFormError(err instanceof Error ? err.message : 'Status transition failed'),
+  });
+
+  const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     const gross = Number(grossWeight);
@@ -47,212 +96,228 @@ export default function AtelierInventoryPage() {
       return;
     }
     if (gross <= 0 || stone < 0 || stone >= gross) {
-      setFormError('Net gold weight must be positive and stone weight cannot exceed gross weight.');
+      setFormError('Net gold weight must be positive and stone weight must be less than gross weight.');
       return;
     }
     if (huid.trim() && !huidPreview.valid) {
       setFormError('HUID must be exactly 6 uppercase alphanumeric characters (A-Z, 0-9), or leave blank.');
       return;
     }
-
-    const finenessMap = { '24K': 0.999, '22K': 0.916, '18K': 0.75, '14K': 0.585, '9K': 0.375 };
-    await addInventoryItem({
-      sku: sku.trim().toUpperCase(),
-      name: name.trim(),
-      category,
-      metal_type: 'GOLD',
-      purity_karat: karat,
-      purity_fineness: finenessMap[karat],
-      gross_weight_g: gross,
-      stone_weight_g: stone,
-      net_weight_g: Number((gross - stone).toFixed(4)),
-      huid: huid.trim() || null,
-      supplier: 'Store Stock Entry',
-      purchase_cost_inr: null,
-      location: location.trim() || 'Main Vault',
-      lifecycle_status: 'IN_STOCK',
-    });
-    setSku('');
-    setName('');
-    setHuid('');
-    setShowAdd(false);
+    createMutation.mutate();
   };
+
+  const items = invQuery.data?.items || [];
 
   return (
     <div className="space-y-8">
       <section className="hairline-b flex flex-wrap items-end justify-between gap-4 pb-5">
         <div>
-          <div className="eyebrow mb-2 text-[#9a7b3e]">ATELIER INVENTORY · MODULE C</div>
-          <h1 className="font-editorial text-[34px] font-semibold tracking-[-0.02em] md:text-[42px]">
-            Custody &amp; Provenance Register.
+          <div className="eyebrow mb-2 text-[#e7cc78]">INVENTORY &amp; PASSPORTS · MODULE C</div>
+          <h1 className="font-editorial text-[34px] font-medium tracking-[-0.02em] text-[#f5f3ee] md:text-[42px]">
+            Ornament <span className="italic text-[#e7cc78]">Custody.</span>
           </h1>
-          <p className="mt-2 max-w-2xl text-[13px] text-[#6e685f]">
-            Precision inventory tracking with HUID format validation, lifecycle transitions, and direct links to each
-            ornament&apos;s Digital Gold Passport.
+          <p className="mt-2 max-w-2xl text-[13px] text-[#98938a]">
+            Track every SKU across vault, karigar, and showroom states. HUID checks validate 6-character syntax only
+            without claiming external BIS verification.
           </p>
         </div>
-        <Button onClick={() => setShowAdd(!showAdd)}>
-          <Plus size={14} /> {showAdd ? 'Close Form' : 'Register Ornament'}
-        </Button>
+        {canMutate && (
+          <Button onClick={() => setShowAdd((v) => !v)}>
+            <Plus size={14} /> {showAdd ? 'Close Form' : 'Register Ornament'}
+          </Button>
+        )}
       </section>
 
-      {showAdd && (
-        <form onSubmit={handleAdd} className="atelier-frame space-y-4 p-6">
-          <div className="font-editorial text-[21px] font-semibold">Register New Stock Entry</div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="text-[11px] font-medium text-[#554e44]">
-              SKU code
-              <input className="atelier-input mt-1" required value={sku} onChange={(e) => setSku(e.target.value)} placeholder="SKU-22K-0201" />
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              Ornament name
-              <input className="atelier-input mt-1" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Kemp Temple Haram" />
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              Category
-              <select className="atelier-input mt-1" value={category} onChange={(e) => setCategory(e.target.value)}>
-                <option value="Necklace">Necklace</option>
-                <option value="Bangles">Bangles</option>
-                <option value="Chain">Chain</option>
-                <option value="Pendant">Pendant</option>
-                <option value="Ring">Ring</option>
+      {showAdd && canMutate && (
+        <form onSubmit={handleAdd} className="atelier-surface space-y-5 p-6">
+          <div className="grid gap-4 sm:grid-cols-4">
+            <div>
+              <label className="eyebrow mb-1.5 block">SKU</label>
+              <input className="atelier-input" value={sku} onChange={(e) => setSku(e.target.value)} placeholder="SKU-22K-0199" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="eyebrow mb-1.5 block">ORNAMENT NAME</label>
+              <input className="atelier-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Kundan Choker" />
+            </div>
+            <div>
+              <label className="eyebrow mb-1.5 block">CATEGORY</label>
+              <select className="atelier-input" value={category} onChange={(e) => setCategory(e.target.value)}>
+                <option>Necklace</option>
+                <option>Bangles</option>
+                <option>Chain</option>
+                <option>Earrings</option>
+                <option>Ring</option>
               </select>
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              Purity
-              <select className="atelier-input mt-1" value={karat} onChange={(e) => setKarat(e.target.value as '24K' | '22K' | '18K' | '14K' | '9K')}>
-                <option value="22K">22K</option>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-5">
+            <div>
+              <label className="eyebrow mb-1.5 block">KARAT</label>
+              <select className="atelier-input" value={karat} onChange={(e) => setKarat(e.target.value as typeof karat)}>
                 <option value="24K">24K</option>
+                <option value="22K">22K</option>
                 <option value="18K">18K</option>
                 <option value="14K">14K</option>
+                <option value="9K">9K</option>
               </select>
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              Gross weight (g)
-              <input className="atelier-input tabular-nums mt-1" type="number" step="0.001" value={grossWeight} onChange={(e) => setGrossWeight(e.target.value)} />
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              Stone weight (g)
-              <input className="atelier-input tabular-nums mt-1" type="number" step="0.001" value={stoneWeight} onChange={(e) => setStoneWeight(e.target.value)} />
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              6-char HUID (optional)
-              <input className="atelier-input mono mt-1 uppercase" maxLength={6} value={huid} onChange={(e) => setHuid(e.target.value.toUpperCase())} placeholder="e.g. 8A9301" />
-            </label>
-            <label className="text-[11px] font-medium text-[#554e44]">
-              Vault / Counter location
-              <input className="atelier-input mt-1" value={location} onChange={(e) => setLocation(e.target.value)} />
-            </label>
+            </div>
+            <div>
+              <label className="eyebrow mb-1.5 block">GROSS (G)</label>
+              <input type="number" step="0.001" className="atelier-input tabular-nums" value={grossWeight} onChange={(e) => setGrossWeight(e.target.value)} />
+            </div>
+            <div>
+              <label className="eyebrow mb-1.5 block">STONE (G)</label>
+              <input type="number" step="0.001" className="atelier-input tabular-nums" value={stoneWeight} onChange={(e) => setStoneWeight(e.target.value)} />
+            </div>
+            <div>
+              <label className="eyebrow mb-1.5 block">HUID (6 CHAR)</label>
+              <input className="atelier-input mono uppercase" maxLength={6} value={huid} onChange={(e) => setHuid(e.target.value.toUpperCase())} placeholder="8A9120" />
+            </div>
+            <div>
+              <label className="eyebrow mb-1.5 block">LOCATION</label>
+              <input className="atelier-input" value={location} onChange={(e) => setLocation(e.target.value)} />
+            </div>
           </div>
-          {formError && <div className="border border-[#c9a3ad] bg-[#f8eef0] p-2.5 text-[11px] text-[#6b2737]">{formError}</div>}
+
+          {huid.trim() && (
+            <div className="flex items-center gap-2 text-[11px] text-[#d8d4cc]">
+              {huidPreview.valid ? (
+                <>
+                  <CheckCircle2 size={13} className="text-[#7be0b1]" /> HUID syntax valid (local format check only, not BIS API).
+                </>
+              ) : (
+                <>
+                  <AlertCircle size={13} className="text-[#f4a5b4]" /> Must be 6 alphanumeric characters.
+                </>
+              )}
+            </div>
+          )}
+
+          {formError && (
+            <div className="rounded-lg border border-[#d65c74]/40 bg-[#441320]/60 p-3 text-[12px] text-[#f4a5b4]">
+              {formError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setShowAdd(false)}>Cancel</Button>
-            <Button type="submit">Save to Register</Button>
+            <Button type="button" variant="outline" onClick={() => setShowAdd(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={createMutation.isPending}>
+              {createMutation.isPending ? 'Saving...' : 'Save to Inventory'}
+            </Button>
           </div>
         </form>
       )}
 
-      <div className="atelier-surface">
-        <div className="hairline-b flex flex-wrap items-center justify-between gap-3 px-6 py-4">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <select className="atelier-input w-auto py-1.5 text-[11px]" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status">
-              <option value="ALL">All Lifecycle States</option>
-              <option value="IN_STOCK">In Stock</option>
-              <option value="AT_KARIGAR">At Karigar</option>
-              <option value="UNDER_REPAIR">Under Repair</option>
-              <option value="SOLD">Sold</option>
-            </select>
-            <select className="atelier-input w-auto py-1.5 text-[11px]" value={purityFilter} onChange={(e) => setPurityFilter(e.target.value)} aria-label="Filter by purity">
-              <option value="ALL">All Purities</option>
-              <option value="24K">24K</option>
-              <option value="22K">22K</option>
-              <option value="18K">18K</option>
-              <option value="14K">14K</option>
-            </select>
-          </div>
-          <div className="relative">
-            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8c8375]" />
-            <input
-              className="atelier-input w-[240px] pl-8 py-1.5 text-[12px]"
-              placeholder="Search SKU, ornament, HUID..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+      {/* Filters */}
+      <div className="atelier-surface flex flex-wrap items-center gap-3 p-4">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#7f7a72]" />
+          <input
+            className="atelier-input pl-9"
+            placeholder="Search SKU, name, HUID..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[740px] text-left">
-            <thead className="bg-[#f2ede1] text-[10px] uppercase tracking-wider text-[#6e685f]">
-              <tr>
-                <th className="px-6 py-3 font-medium">Ornament &amp; SKU</th>
-                <th className="px-4 py-3 font-medium">Purity / Net Gold</th>
-                <th className="px-4 py-3 font-medium">Location &amp; Scope</th>
-                <th className="px-4 py-3 font-medium">Lifecycle</th>
-                <th className="px-4 py-3 font-medium">HUID Status</th>
-                <th className="px-6 py-3 font-medium">Passport</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((x) => (
-                <tr key={x.id} className="border-t border-[#e8e0cf] text-[12px]">
-                  <td className="px-6 py-4">
-                    <div className="font-medium">{x.name}</div>
-                    <div className="mono mt-0.5 text-[10px] text-[#6e685f]">{x.sku} · {x.category}</div>
-                  </td>
-                  <td className="tabular-nums px-4 py-4">
-                    <b>{x.purity_karat}</b> · {formatGrams(x.net_weight_g)}
-                  </td>
-                  <td className="px-4 py-4 text-[#554e44]">{x.location}</td>
-                  <td className="px-4 py-4">
-                    <select
-                      className="atelier-input w-auto py-1 text-[11px] font-medium"
-                      value={x.lifecycle_status}
-                      onChange={(e) =>
-                        void updateInventoryStatus(x.id, e.target.value as InventoryLifecycle, 'Updated in Atelier Inventory')
-                      }
-                      aria-label={`Status for ${x.sku}`}
-                    >
-                      <option value="IN_STOCK">IN_STOCK</option>
-                      <option value="AT_KARIGAR">AT_KARIGAR</option>
-                      <option value="UNDER_REPAIR">UNDER_REPAIR</option>
-                      <option value="SOLD">SOLD</option>
-                      <option value="MELTED">MELTED</option>
-                    </select>
-                  </td>
-                  <td className="px-4 py-4">
-                    {x.huid ? (
-                      <div>
-                        <span className="mono text-[11px] font-semibold">{x.huid}</span>
-                        <div className="flex items-center gap-1 text-[10px] text-[#2e5a44]">
-                          <CheckCircle2 size={10} /> Format Valid (Verify in BIS CARE)
-                        </div>
-                      </div>
-                    ) : (
-                      <Pill tone="neutral">NOT PROVIDED</Pill>
-                    )}
-                  </td>
-                  <td className="px-6 py-4">
-                    <Link href={`/passport/${x.id}`} className="btn-atelier-outline py-1 px-2.5 text-[11px]">
-                      <Award size={11} /> Passport
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!filtered.length && (
-            <div className="p-8 text-center text-[12px] text-[#6e685f]">No ornaments match your search or filter.</div>
-          )}
-        </div>
+        <select className="atelier-input w-auto" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <option value="ALL">All Statuses</option>
+          <option value="IN_STOCK">IN STOCK</option>
+          <option value="AT_KARIGAR">AT KARIGAR</option>
+          <option value="UNDER_REPAIR">UNDER REPAIR</option>
+          <option value="SOLD">SOLD</option>
+          <option value="MELTED">MELTED</option>
+        </select>
+        <select className="atelier-input w-auto" value={purityFilter} onChange={(e) => setPurityFilter(e.target.value)}>
+          <option value="ALL">All Purities</option>
+          <option value="24K">24K</option>
+          <option value="22K">22K</option>
+          <option value="18K">18K</option>
+          <option value="14K">14K</option>
+          <option value="9K">9K</option>
+        </select>
       </div>
 
-      <div className="flex items-start gap-2 border border-[#d8cfc0] bg-[#fbf9f4] p-4 text-[11px] text-[#554e44]">
-        <AlertCircle size={14} className="mt-0.5 shrink-0 text-[#9a7b3e]" />
-        <span>
-          <b>HUID Verification Boundary:</b> 6-character alphanumeric checks validate format only. External BIS
-          authenticity requires an authorized BIS CARE verification source.
-        </span>
+      {/* Inventory Table */}
+      <div className="atelier-surface overflow-hidden">
+        <div className="overflow-x-auto">
+          {invQuery.isLoading ? (
+            <div className="p-6 text-[12px] text-[#98938a]">Loading store inventory...</div>
+          ) : items.length === 0 ? (
+            <div className="p-6 text-[12px] text-[#98938a]">No inventory items match your filters.</div>
+          ) : (
+            <table className="w-full min-w-[720px] text-left text-[12px]">
+              <thead className="bg-white/[0.02] text-[10px] uppercase tracking-wider text-[#8f8a81]">
+                <tr>
+                  <th className="px-6 py-3">SKU &amp; Item</th>
+                  <th className="px-4 py-3">Purity</th>
+                  <th className="px-4 py-3">Net Weight</th>
+                  <th className="px-4 py-3">HUID</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-6 py-3">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => (
+                  <tr key={item.id} className="border-t border-white/[0.06] hover:bg-white/[0.02]">
+                    <td className="px-6 py-4">
+                      <div className="mono text-[10px] text-[#e7cc78]">{item.sku}</div>
+                      <div className="font-medium text-[#f5f3ee]">{item.name}</div>
+                      <div className="text-[11px] text-[#8f8a81]">{item.location}</div>
+                    </td>
+                    <td className="px-4 py-4 font-medium">{item.purity_karat}</td>
+                    <td className="tabular-nums px-4 py-4 text-[#e7cc78]">
+                      {formatGrams(Number(item.net_weight_g))}
+                    </td>
+                    <td className="mono px-4 py-4 text-[11px]">
+                      <div>{item.huid || '—'}</div>
+                      <div className="text-[9px] text-[#8f8a81]">{item.huid_status}</div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <Pill tone={item.lifecycle_status === 'IN_STOCK' ? 'forest' : 'gold'}>
+                        {item.lifecycle_status.replace('_', ' ')}
+                      </Pill>
+                    </td>
+                    <td className="px-6 py-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`/passport/${item.id}`}
+                          className="inline-flex items-center gap-1 text-[11px] text-[#e7cc78] hover:underline"
+                        >
+                          <Award size={12} /> Passport
+                        </Link>
+                        {canMutate && item.lifecycle_status === 'IN_STOCK' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              statusMutation.mutate({ id: item.id, nextStatus: 'UNDER_REPAIR' })
+                            }
+                            className="text-[11px] text-[#98938a] hover:text-white underline"
+                          >
+                            Mark Repair
+                          </button>
+                        )}
+                        {canMutate && item.lifecycle_status === 'UNDER_REPAIR' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              statusMutation.mutate({ id: item.id, nextStatus: 'IN_STOCK' })
+                            }
+                            className="text-[11px] text-[#7be0b1] hover:underline"
+                          >
+                            Return to Stock
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       </div>
     </div>
   );

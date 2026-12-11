@@ -4,12 +4,12 @@ import { cn } from '@/lib/utils';
 export type PillTone = 'forest' | 'oxblood' | 'gold' | 'taupe' | 'ink' | 'neutral';
 
 const TONE_STYLES: Record<PillTone, string> = {
-  forest: 'border-[#bdd1c5] bg-[#eef5f0] text-[#264d38]',
-  oxblood: 'border-[#dfc2c9] bg-[#f8eef0] text-[#6b2737]',
-  gold: 'border-[#dfd1b4] bg-[#f8f3e8] text-[#7a5f2b]',
-  taupe: 'border-[#d5cbb8] bg-[#efe9dc] text-[#554e44]',
-  ink: 'border-[#1c1a17] bg-[#1c1a17] text-[#fbf9f4]',
-  neutral: 'border-[#ddd4c2] bg-[#f6f2e9] text-[#6e685f]',
+  forest: 'border-[#3d9c72]/40 bg-[#123325]/60 text-[#7be0b1]',
+  oxblood: 'border-[#d65c74]/40 bg-[#441320]/70 text-[#f4a5b4]',
+  gold: 'border-[#d4af37]/35 bg-[#d4af37]/10 text-[#e7cc78]',
+  taupe: 'border-white/[0.12] bg-white/[0.04] text-[#c7c2b9]',
+  ink: 'border-white/[0.18] bg-[#141418] text-[#f5f3ee]',
+  neutral: 'border-white/[0.1] bg-white/[0.03] text-[#98938a]',
 };
 
 export function Pill({
@@ -24,7 +24,7 @@ export function Pill({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em]',
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em]',
         TONE_STYLES[tone],
         className
       )}

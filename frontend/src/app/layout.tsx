@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import Providers from '@/components/Providers';
-import AppShell from '@/components/AppShell';
+import MysuruShell from '@/components/MysuruShell';
 
 export const metadata: Metadata = {
-  title: 'Jewellers Promise — The Royal Atelier',
-  description: 'Heritage-luxury operating system for transparent gold exchange, karigar custody, and verifiable records.',
+  title: 'Jewellers Promise — TolaTwin 3D Atelier',
+  description:
+    'Minimal 3D luxury jewellery operating system for transparent gold exchange, karigar custody, Digital Twins, and verifiable records.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
@@ -13,7 +14,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en">
       <body>
         <Providers>
-          <AppShell>{children}</AppShell>
+          <MysuruShell>{children}</MysuruShell>
         </Providers>
       </body>
     </html>

@@ -1,0 +1,211 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --parchment: #f6f2e9;
+  --ivory: #fbf9f4;
+  --sandstone: #ede7da;
+  --rule: #ddd4c2;
+  --ink: #1c1a17;
+  --muted: #6e685f;
+  --gold: #9a7b3e;
+  --oxblood: #6b2737;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--parchment);
+  color: var(--ink);
+  font-family: 'Inter', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: #e5dac3;
+  color: #1c1a17;
+}
+
+/* Archival & Engraved Atelier Surfaces */
+.atelier-surface {
+  background: var(--ivory);
+  border: 1px solid var(--rule);
+}
+
+.atelier-frame {
+  background: var(--ivory);
+  border: 1px solid #cfc4ae;
+  box-shadow: inset 0 0 0 4px var(--ivory), inset 0 0 0 5px #e6decb;
+}
+
+.hairline-b {
+  border-bottom: 1px solid var(--rule);
+}
+
+.hairline-t {
+  border-top: 1px solid var(--rule);
+}
+
+.eyebrow {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #7c7468;
+}
+
+.mono {
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+.font-editorial {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Navigation */
+.atelier-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 9px 12px;
+  border-left: 2px solid transparent;
+  color: #5b554c;
+  font-size: 13px;
+  font-weight: 500;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.atelier-nav-link:hover {
+  background: #efe9dc;
+  color: #1c1a17;
+}
+
+.atelier-nav-link.active {
+  background: #ede6d6;
+  border-left-color: var(--oxblood);
+  color: #1c1a17;
+  font-weight: 600;
+}
+
+/* Form Controls & Actions */
+.atelier-input {
+  width: 100%;
+  border: 1px solid #d5cbb8;
+  background: #fdfcf8;
+  border-radius: 4px;
+  padding: 9px 11px;
+  font-size: 13px;
+  color: #1c1a17;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.atelier-input:focus {
+  border-color: var(--gold);
+}
+
+.btn-atelier {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #1c1a17;
+  color: #fbf9f4;
+  border: 1px solid #1c1a17;
+  border-radius: 4px;
+  padding: 9px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  transition: background-color 0.15s ease;
+}
+
+.btn-atelier:hover:not(:disabled) {
+  background: #35312b;
+}
+
+.btn-atelier:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-atelier-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: transparent;
+  color: #1c1a17;
+  border: 1px solid #c9bea8;
+  border-radius: 4px;
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-atelier-outline:hover:not(:disabled) {
+  background: #efe9dc;
+  border-color: var(--gold);
+}
+
+.btn-oxblood {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--oxblood);
+  color: #fbf9f4;
+  border: 1px solid var(--oxblood);
+  border-radius: 4px;
+  padding: 9px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.15s ease;
+}
+
+.btn-oxblood:hover:not(:disabled) {
+  background: #541d2a;
+}
+
+@media (max-width: 960px) {
+  .atelier-sidebar {
+    display: none;
+  }
+  .atelier-main {
+    margin-left: 0 !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .atelier-main {
+    margin-left: 0 !important;
+  }
+  body {
+    background: #fff !important;
+  }
+}
