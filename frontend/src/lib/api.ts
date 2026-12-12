@@ -10,6 +10,8 @@ import {
   CadRoleKind,
   CustomerRecord,
   DashboardSummaryResponse,
+  DigitalTwinDocumentKind,
+  DigitalTwinDocumentRecord,
   ExchangeQuoteResponse,
   ExchangeTransactionCreateResponse,
   ExchangeTransactionRecord,
@@ -690,6 +692,41 @@ export async function fetchAuthenticatedGlbUrl(token: string, path: string): Pro
   return URL.createObjectURL(blob);
 }
 
+export async function uploadDigitalTwinDocumentApi(
+  token: string,
+  file: File,
+  documentKind: DigitalTwinDocumentKind,
+  jobId?: string
+): Promise<DigitalTwinDocumentRecord> {
+  const baseUrl = requireApiBaseUrl();
+  const form = new FormData();
+  form.append('file', file);
+  form.append('document_kind', documentKind);
+  if (jobId) form.append('job_id', jobId);
+
+  const res = await fetch(`${baseUrl}/digital-twin/documents/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(res.status, data.detail || `Document upload failed (${res.status})`, data.error_code);
+  }
+  return data as DigitalTwinDocumentRecord;
+}
+
+export async function fetchDigitalTwinDocuments(
+  token: string,
+  params?: { job_id?: string; document_kind?: DigitalTwinDocumentKind }
+): Promise<{ items: DigitalTwinDocumentRecord[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.job_id) qs.set('job_id', params.job_id);
+  if (params?.document_kind) qs.set('document_kind', params.document_kind);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/digital-twin/documents${query}`, { token });
+}
+
 export async function runDigitalTwinCompareApi(
   token: string,
   payload: {
@@ -699,6 +736,13 @@ export async function runDigitalTwinCompareApi(
     tolerance_mm: number;
     alloy_code?: string | null;
     measured_mass_g?: number | null;
+    expected_volume_cm3?: number | null;
+    permitted_volume_deviation_pct?: number;
+    expected_metal_type?: 'GOLD' | 'SILVER' | 'PLATINUM' | null;
+    expected_purity?: string | null;
+    material_certificate_id?: string | null;
+    assay_report_id?: string | null;
+    inspection_setup?: boolean;
   }
 ): Promise<BackendDigitalTwinInspection> {
   return apiFetch('/digital-twin/compare', {

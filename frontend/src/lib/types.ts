@@ -272,6 +272,22 @@ export interface DigitalTwinLockItem {
   explanation: string;
 }
 
+export type DigitalTwinDocumentKind = 'MATERIAL_CERTIFICATE' | 'ASSAY_REPORT';
+
+export interface DigitalTwinDocumentRecord {
+  id: string;
+  store_id: string;
+  job_id?: string | null;
+  document_kind: DigitalTwinDocumentKind;
+  original_filename: string;
+  mime_type: string;
+  file_size_bytes: number;
+  sha256: string;
+  verification_status: 'UPLOADED' | 'VERIFIED' | 'REJECTED';
+  verification_notes?: string | null;
+  created_at: string;
+}
+
 export interface BackendDigitalTwinInspection {
   id: string;
   store_id: string;
@@ -297,6 +313,15 @@ export interface BackendDigitalTwinInspection {
   metal_lock: DigitalTwinLockItem;
   overall_status: LockCheckStatus;
   heatmap_glb_path?: string | null;
+  setup_config?: {
+    expected_volume_cm3?: number | null;
+    permitted_volume_deviation_pct?: number | null;
+    expected_metal_type?: 'GOLD' | 'SILVER' | 'PLATINUM' | null;
+    expected_purity?: string | null;
+    material_certificate_id?: string | null;
+    assay_report_id?: string | null;
+    inspection_setup?: boolean;
+  } | null;
   report_hash: string;
   created_at: string;
 }

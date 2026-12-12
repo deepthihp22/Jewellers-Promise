@@ -1796,19 +1796,20 @@ class SupabaseRepository(BaseRepository):
                 return d
 
     def create_digital_twin_inspection(self, inspection: Dict[str, Any]) -> Dict[str, Any]:
+        payload = {"setup_config_json": None, **inspection}
         with self._tx() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """INSERT INTO digital_twin_inspections (
                          id, store_id, job_id, cad_model_id, as_made_model_id, tolerance_mm,
                          deviation_json, shape_lock_json, volume_lock_json, metal_lock_json,
-                         overall_status, heatmap_glb_path, report_hash, created_by, created_at
+                         overall_status, heatmap_glb_path, setup_config_json, report_hash, created_by, created_at
                        ) VALUES (
                          %(id)s, %(store_id)s, %(job_id)s, %(cad_model_id)s, %(as_made_model_id)s, %(tolerance_mm)s,
                          %(deviation_json)s, %(shape_lock_json)s, %(volume_lock_json)s, %(metal_lock_json)s,
-                         %(overall_status)s, %(heatmap_glb_path)s, %(report_hash)s, %(created_by)s, %(created_at)s
+                         %(overall_status)s, %(heatmap_glb_path)s, %(setup_config_json)s, %(report_hash)s, %(created_by)s, %(created_at)s
                        )""",
-                    inspection,
+                    payload,
                 )
         return self.get_digital_twin_inspection(inspection["store_id"], inspection["id"]) or inspection
 
@@ -1832,6 +1833,7 @@ class SupabaseRepository(BaseRepository):
                     d["shape_lock"] = json.loads(d["shape_lock_json"])
                     d["volume_lock"] = json.loads(d["volume_lock_json"])
                     d["metal_lock"] = json.loads(d["metal_lock_json"])
+                    d["setup_config"] = json.loads(d["setup_config_json"]) if d.get("setup_config_json") else None
                     out.append(d)
                 return out
 
@@ -1852,4 +1854,51 @@ class SupabaseRepository(BaseRepository):
                 d["shape_lock"] = json.loads(d["shape_lock_json"])
                 d["volume_lock"] = json.loads(d["volume_lock_json"])
                 d["metal_lock"] = json.loads(d["metal_lock_json"])
+                d["setup_config"] = json.loads(d["setup_config_json"]) if d.get("setup_config_json") else None
                 return d
+
+    def create_digital_twin_document(self, doc: Dict[str, Any]) -> Dict[str, Any]:
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO digital_twin_documents (
+                         id, store_id, job_id, document_kind, original_filename, mime_type,
+                         file_size_bytes, storage_bucket, storage_path, local_path, sha256,
+                         verification_status, verification_notes, uploaded_by, created_at
+                       ) VALUES (
+                         %(id)s, %(store_id)s, %(job_id)s, %(document_kind)s, %(original_filename)s, %(mime_type)s,
+                         %(file_size_bytes)s, %(storage_bucket)s, %(storage_path)s, %(local_path)s, %(sha256)s,
+                         %(verification_status)s, %(verification_notes)s, %(uploaded_by)s, %(created_at)s
+                       )""",
+                    doc,
+                )
+        return self.get_digital_twin_document(doc["store_id"], doc["id"]) or doc
+
+    def list_digital_twin_documents(
+        self, store_id: str, job_id: Optional[str] = None, document_kind: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM digital_twin_documents WHERE store_id = %s"
+        params: List[Any] = [store_id]
+        if job_id:
+            sql += " AND job_id = %s"
+            params.append(job_id)
+        if document_kind:
+            sql += " AND document_kind = %s"
+            params.append(document_kind)
+        sql += " ORDER BY created_at DESC"
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                return [dict(r) for r in cur.fetchall()]
+
+    def get_digital_twin_document(
+        self, store_id: str, doc_id: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM digital_twin_documents WHERE store_id = %s AND id = %s",
+                    (store_id, doc_id),
+                )
+                row = cur.fetchone()
+                return dict(row) if row else None

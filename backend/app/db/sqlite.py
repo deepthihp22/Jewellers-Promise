@@ -677,12 +677,33 @@ CREATE TABLE IF NOT EXISTS digital_twin_inspections (
   metal_lock_json TEXT NOT NULL,
   overall_status TEXT NOT NULL CHECK (overall_status IN ('PASS', 'WARNING', 'FAIL', 'AWAITING_DATA', 'AWAITING_REFERENCE_MODEL', 'INVALID_MESH')),
   heatmap_glb_path TEXT,
+  setup_config_json TEXT,
   report_hash TEXT NOT NULL,
   created_by TEXT,
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_dt_inspections_store_job ON digital_twin_inspections (store_id, job_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS digital_twin_documents (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  job_id TEXT REFERENCES karigar_job_cards(id) ON DELETE SET NULL,
+  document_kind TEXT NOT NULL CHECK (document_kind IN ('MATERIAL_CERTIFICATE', 'ASSAY_REPORT')),
+  original_filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  file_size_bytes INTEGER NOT NULL DEFAULT 0,
+  storage_bucket TEXT NOT NULL,
+  storage_path TEXT NOT NULL,
+  local_path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  verification_status TEXT NOT NULL DEFAULT 'UPLOADED' CHECK (verification_status IN ('UPLOADED', 'VERIFIED', 'REJECTED')),
+  verification_notes TEXT,
+  uploaded_by TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dt_documents_store_job ON digital_twin_documents (store_id, job_id, document_kind, created_at DESC);
 """
 
 
@@ -742,6 +763,11 @@ class SQLiteRepository(BaseRepository):
                 PRAGMA foreign_keys = ON;
                 """
             )
+        existing_dt_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(digital_twin_inspections)").fetchall()
+        }
+        if "setup_config_json" not in existing_dt_cols:
+            conn.execute("ALTER TABLE digital_twin_inspections ADD COLUMN setup_config_json TEXT")
 
     def _ensure_phase2_columns(self, conn: sqlite3.Connection) -> None:
         """Safely add Phase 2 columns to pre-existing SQLite databases."""
@@ -2465,21 +2491,23 @@ class SQLiteRepository(BaseRepository):
         d["shape_lock"] = json.loads(d["shape_lock_json"])
         d["volume_lock"] = json.loads(d["volume_lock_json"])
         d["metal_lock"] = json.loads(d["metal_lock_json"])
+        d["setup_config"] = json.loads(d["setup_config_json"]) if d.get("setup_config_json") else None
         return d
 
     def create_digital_twin_inspection(self, inspection: Dict[str, Any]) -> Dict[str, Any]:
+        payload = {"setup_config_json": None, **inspection}
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO digital_twin_inspections (
                      id, store_id, job_id, cad_model_id, as_made_model_id, tolerance_mm,
                      deviation_json, shape_lock_json, volume_lock_json, metal_lock_json,
-                     overall_status, heatmap_glb_path, report_hash, created_by, created_at
+                     overall_status, heatmap_glb_path, setup_config_json, report_hash, created_by, created_at
                    ) VALUES (
                      :id, :store_id, :job_id, :cad_model_id, :as_made_model_id, :tolerance_mm,
                      :deviation_json, :shape_lock_json, :volume_lock_json, :metal_lock_json,
-                     :overall_status, :heatmap_glb_path, :report_hash, :created_by, :created_at
+                     :overall_status, :heatmap_glb_path, :setup_config_json, :report_hash, :created_by, :created_at
                    )""",
-                inspection,
+                payload,
             )
             conn.commit()
         return self.get_digital_twin_inspection(inspection["store_id"], inspection["id"]) or inspection
@@ -2506,3 +2534,46 @@ class SQLiteRepository(BaseRepository):
                 (store_id, inspection_id),
             ).fetchone()
             return self._hydrate_inspection(row) if row else None
+
+    def create_digital_twin_document(self, doc: Dict[str, Any]) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO digital_twin_documents (
+                     id, store_id, job_id, document_kind, original_filename, mime_type,
+                     file_size_bytes, storage_bucket, storage_path, local_path, sha256,
+                     verification_status, verification_notes, uploaded_by, created_at
+                   ) VALUES (
+                     :id, :store_id, :job_id, :document_kind, :original_filename, :mime_type,
+                     :file_size_bytes, :storage_bucket, :storage_path, :local_path, :sha256,
+                     :verification_status, :verification_notes, :uploaded_by, :created_at
+                   )""",
+                doc,
+            )
+            conn.commit()
+        return self.get_digital_twin_document(doc["store_id"], doc["id"]) or doc
+
+    def list_digital_twin_documents(
+        self, store_id: str, job_id: Optional[str] = None, document_kind: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM digital_twin_documents WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if job_id:
+            sql += " AND job_id = ?"
+            params.append(job_id)
+        if document_kind:
+            sql += " AND document_kind = ?"
+            params.append(document_kind)
+        sql += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_digital_twin_document(
+        self, store_id: str, doc_id: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM digital_twin_documents WHERE store_id = ? AND id = ?",
+                (store_id, doc_id),
+            ).fetchone()
+            return dict(row) if row else None

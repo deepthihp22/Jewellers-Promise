@@ -446,3 +446,19 @@ class BaseRepository(ABC):
         self, store_id: str, inspection_id: str
     ) -> Optional[Dict[str, Any]]:
         """Fetch a single store-scoped Digital Twin inspection."""
+
+    @abstractmethod
+    def create_digital_twin_document(self, doc: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist a store-scoped Material Certificate or Assay Report document record."""
+
+    @abstractmethod
+    def list_digital_twin_documents(
+        self, store_id: str, job_id: Optional[str] = None, document_kind: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """List store-scoped Digital Twin inspection evidence documents."""
+
+    @abstractmethod
+    def get_digital_twin_document(
+        self, store_id: str, doc_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch a single store-scoped Digital Twin evidence document."""

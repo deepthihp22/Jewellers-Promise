@@ -8,11 +8,14 @@ import {
   ArrowLeft,
   CheckCircle2,
   FileBox,
+  FileCheck2,
   Layers,
   Lock,
   RotateCw,
   Scale,
+  Settings2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -20,13 +23,15 @@ import { Pill } from '@/components/ui/pill';
 import {
   fetchAuthenticatedGlbUrl,
   fetchCadModels,
+  fetchDigitalTwinDocuments,
   fetchDigitalTwinInspections,
   fetchJobs,
   runDigitalTwinCompareApi,
   uploadCadModelApi,
+  uploadDigitalTwinDocumentApi,
 } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { CadRoleKind, LockCheckStatus } from '@/lib/types';
+import { CadRoleKind, DigitalTwinDocumentKind, LockCheckStatus } from '@/lib/types';
 import { formatGrams } from '@/lib/utils';
 import type {
   ClientGeometryStats,
@@ -70,9 +75,18 @@ function DigitalTwinContent() {
   const [toleranceMm, setToleranceMm] = useState(0.35);
   const [selectedComponent, setSelectedComponent] = useState<string | null>(null);
 
-  // Metal Lock inputs
+  // Metal Lock & Inspection Setup inputs
   const [alloyCode, setAlloyCode] = useState<string>('22K');
   const [measuredMassG, setMeasuredMassG] = useState<string>('');
+  const [showInspectionSetup, setShowInspectionSetup] = useState(false);
+  const [expectedVolumeCm3, setExpectedVolumeCm3] = useState<string>('');
+  const [permittedVolDevPct, setPermittedVolDevPct] = useState<number>(5.0);
+  const [expectedMetalType, setExpectedMetalType] = useState<'GOLD' | 'SILVER' | 'PLATINUM'>('GOLD');
+  const [expectedPurity, setExpectedPurity] = useState<string>('22K');
+  const [selectedMaterialCertId, setSelectedMaterialCertId] = useState<string>('');
+  const [selectedAssayReportId, setSelectedAssayReportId] = useState<string>('');
+  const [docUploadingKind, setDocUploadingKind] = useState<DigitalTwinDocumentKind | null>(null);
+  const [setupError, setSetupError] = useState<string | null>(null);
 
   // Upload states
   const [showUploadPanel, setShowUploadPanel] = useState(false);
@@ -111,6 +125,13 @@ function DigitalTwinContent() {
   const inspectionsQuery = useQuery({
     queryKey: ['dt-inspections', token, selectedJobId],
     queryFn: () => fetchDigitalTwinInspections(token!, selectedJobId || undefined),
+    enabled: Boolean(token),
+    retry: 0,
+  });
+
+  const documentsQuery = useQuery({
+    queryKey: ['dt-documents', token, selectedJobId],
+    queryFn: () => fetchDigitalTwinDocuments(token!, { job_id: selectedJobId || undefined }),
     enabled: Boolean(token),
     retry: 0,
   });
@@ -239,8 +260,27 @@ function DigitalTwinContent() {
     }
   };
 
+  const handleEvidenceUpload = async (file: File, kind: DigitalTwinDocumentKind) => {
+    if (!token) return;
+    setSetupError(null);
+    setDocUploadingKind(kind);
+    try {
+      const uploaded = await uploadDigitalTwinDocumentApi(token, file, kind, activeJob?.id);
+      if (kind === 'MATERIAL_CERTIFICATE') {
+        setSelectedMaterialCertId(uploaded.id);
+      } else {
+        setSelectedAssayReportId(uploaded.id);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['dt-documents'] });
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'Document upload failed.');
+    } finally {
+      setDocUploadingKind(null);
+    }
+  };
+
   const compareMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (fromSetup: boolean = false) =>
       runDigitalTwinCompareApi(token!, {
         cad_model_id: activeCad!.id,
         as_made_model_id: activeAsMade?.id || null,
@@ -248,13 +288,27 @@ function DigitalTwinContent() {
         tolerance_mm: toleranceMm,
         alloy_code: alloyCode || null,
         measured_mass_g: measuredMassG ? Number(measuredMassG) : null,
+        expected_volume_cm3:
+          fromSetup && expectedVolumeCm3 && Number(expectedVolumeCm3) > 0
+            ? Number(expectedVolumeCm3)
+            : null,
+        permitted_volume_deviation_pct: permittedVolDevPct,
+        expected_metal_type: fromSetup ? expectedMetalType : null,
+        expected_purity: fromSetup ? expectedPurity : null,
+        material_certificate_id: fromSetup ? selectedMaterialCertId || null : null,
+        assay_report_id: fromSetup ? selectedAssayReportId || null : null,
+        inspection_setup: fromSetup,
       }),
     onSuccess: (insp) => {
+      setSetupError(null);
+      setShowInspectionSetup(false);
       void queryClient.invalidateQueries({ queryKey: ['dt-inspections'] });
       if (insp.heatmap_glb_path) setViewMode('heatmap');
     },
     onError: (err) => {
-      setUploadError(err instanceof Error ? err.message : 'Comparison failed.');
+      const msg = err instanceof Error ? err.message : 'Comparison failed.';
+      setUploadError(msg);
+      setSetupError(msg);
     },
   });
 
@@ -728,9 +782,23 @@ function DigitalTwinContent() {
           </div>
 
           <div className="atelier-surface space-y-3 p-5">
-            <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3">
-              <Lock size={14} className="text-[#e7cc78]" />
-              <span className="font-editorial text-[20px] font-medium text-[#f5f3ee]">Three-Lock Check</span>
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+              <div className="flex items-center gap-2">
+                <Lock size={14} className="text-[#e7cc78]" />
+                <span className="font-editorial text-[20px] font-medium text-[#f5f3ee]">Three-Lock Check</span>
+              </div>
+              {canUpload && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSetupError(null);
+                    setShowInspectionSetup(true);
+                  }}
+                >
+                  <Settings2 size={12} /> Configure Inspection
+                </Button>
+              )}
             </div>
 
             {[shapeLock, volumeLock, metalLock].map((lock) => (
@@ -743,6 +811,7 @@ function DigitalTwinContent() {
                   <Pill tone={lockTone(lock.status)}>{lock.status.replace(/_/g, ' ')}</Pill>
                 </div>
                 <div className="text-[11px] text-[#c7c2b9]">{lock.measured_value}</div>
+                <div className="text-[10px] text-[#98938a]">Expected: {lock.expected_value}</div>
                 <div className="text-[10px] text-[#8f8a81]">{lock.explanation}</div>
               </div>
             ))}
@@ -751,7 +820,7 @@ function DigitalTwinContent() {
               <Button
                 className="w-full"
                 disabled={!activeCad || activeCad.status !== 'READY' || compareMutation.isPending}
-                onClick={() => compareMutation.mutate()}
+                onClick={() => compareMutation.mutate(false)}
               >
                 <Scale size={14} />{' '}
                 {compareMutation.isPending ? 'Computing Three-Lock...' : 'Run Three-Lock Check'}
@@ -773,6 +842,282 @@ function DigitalTwinContent() {
           </div>
         </div>
       </div>
+
+      {showInspectionSetup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Three-Lock Inspection Setup"
+        >
+          <div className="atelier-surface max-h-[90vh] w-full max-w-3xl overflow-y-auto border border-[#d4af37]/30 p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
+              <div>
+                <div className="eyebrow text-[#e7cc78]">THREE-LOCK VERIFICATION SETUP</div>
+                <h2 className="font-editorial text-[26px] font-medium text-[#f5f3ee]">
+                  Inspection Setup
+                </h2>
+                <p className="mt-1 text-[12px] text-[#98938a]">
+                  Configure Shape Lock, Volume Lock, and Metal Lock evidence. Missing inputs remain Awaiting Data.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInspectionSetup(false)}
+                className="rounded-lg border border-white/10 p-1.5 text-[#98938a] hover:text-[#f5f3ee]"
+                aria-label="Close Inspection Setup"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {setupError && (
+              <div className="rounded-lg border border-[#b5485d]/45 bg-[#32121a]/70 px-3.5 py-2.5 text-[12px] text-[#f4a5b4]">
+                {setupError}
+              </div>
+            )}
+
+            {/* 1. Shape Lock Configuration */}
+            <div className="space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-medium text-[#f5f3ee]">1. Shape Lock Configuration</div>
+                <Pill tone={activeCad && activeAsMade ? 'forest' : 'neutral'}>
+                  {activeCad && activeAsMade ? 'Models Linked' : 'Awaiting Models'}
+                </Pill>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div className="space-y-1.5 rounded-lg border border-white/[0.07] bg-black/30 p-3">
+                  <div className="eyebrow">APPROVED CAD MASTER</div>
+                  <div className="text-[12px] text-[#e7cc78] truncate">
+                    {activeCad ? `${activeCad.original_filename} (${activeCad.status})` : 'No CAD Master uploaded'}
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-[#f5f3ee] hover:border-[#d4af37]/50">
+                    <Upload size={12} /> Upload CAD Master
+                    <input
+                      type="file"
+                      accept=".stl,.obj,.glb,.gltf,.step,.stp,.iges,.igs,.3dm"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFileUpload(f, 'CAD_MASTER');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-1.5 rounded-lg border border-white/[0.07] bg-black/30 p-3">
+                  <div className="eyebrow">AS-MADE CAD / STL SCAN</div>
+                  <div className="text-[12px] text-[#e7cc78] truncate">
+                    {activeAsMade
+                      ? `${activeAsMade.original_filename} (${activeAsMade.status})`
+                      : 'No As-Made scan uploaded'}
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-[#f5f3ee] hover:border-[#d4af37]/50">
+                    <Upload size={12} /> Upload As-Made Scan
+                    <input
+                      type="file"
+                      accept=".stl,.obj,.glb,.gltf,.step,.stp,.iges,.igs,.3dm"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFileUpload(f, 'AS_MADE');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="text-[11px] text-[#98938a]">
+                  Dimensional Tolerance (±mm)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0.05"
+                    max="5.0"
+                    step="0.05"
+                    value={toleranceMm}
+                    onChange={(e) => setToleranceMm(Math.max(0.05, Number(e.target.value) || 0.35))}
+                    className="atelier-input w-24 py-1 text-[12px]"
+                  />
+                  <span className="mono text-[11px] text-[#e7cc78]">mm</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Volume Lock Configuration */}
+            <div className="space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-medium text-[#f5f3ee]">2. Volume Lock Configuration</div>
+                <Pill tone={activeCad?.metadata?.mesh_valid === false ? 'oxblood' : activeCad?.metadata?.volume_cm3 != null ? 'forest' : 'neutral'}>
+                  {activeCad?.metadata?.mesh_valid === false
+                    ? 'Non-Watertight Mesh'
+                    : activeCad?.metadata?.volume_cm3 != null
+                      ? 'Watertight Mesh'
+                      : 'Awaiting Mesh'}
+                </Pill>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="rounded-lg border border-white/[0.07] bg-black/30 p-3">
+                  <div className="eyebrow">ACTUAL CALCULATED VOLUME</div>
+                  <div className="mono mt-1 text-[13px] text-[#e7cc78]">
+                    {activeCad?.metadata?.volume_cm3 != null
+                      ? `${activeCad.metadata.volume_cm3} cm³ (${(activeCad.metadata.volume_cm3 * 1000).toFixed(1)} mm³)`
+                      : activeCad?.metadata
+                        ? 'Invalid / Open Mesh'
+                        : 'Awaiting CAD Master'}
+                  </div>
+                </div>
+                <div>
+                  <label className="eyebrow mb-1 block">EXPECTED VOLUME (CM³)</label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min="0.0001"
+                    placeholder="Enter expected cm³"
+                    value={expectedVolumeCm3}
+                    onChange={(e) => setExpectedVolumeCm3(e.target.value)}
+                    className="atelier-input py-1.5 text-[12px]"
+                  />
+                </div>
+                <div>
+                  <label className="eyebrow mb-1 block">PERMITTED DEVIATION (%)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="50"
+                    value={permittedVolDevPct}
+                    onChange={(e) => setPermittedVolDevPct(Math.max(0.5, Number(e.target.value) || 5.0))}
+                    className="atelier-input py-1.5 text-[12px]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Metal Lock Configuration */}
+            <div className="space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-medium text-[#f5f3ee]">3. Metal Lock Configuration</div>
+                <Pill tone={selectedMaterialCertId || selectedAssayReportId ? 'gold' : 'neutral'}>
+                  {selectedMaterialCertId || selectedAssayReportId ? 'Evidence Attached' : 'Awaiting Evidence'}
+                </Pill>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <label className="eyebrow mb-1 block">EXPECTED METAL TYPE</label>
+                  <select
+                    className="atelier-input py-1.5 text-[12px]"
+                    value={expectedMetalType}
+                    onChange={(e) => {
+                      const next = e.target.value as 'GOLD' | 'SILVER' | 'PLATINUM';
+                      setExpectedMetalType(next);
+                      if (next === 'SILVER') {
+                        setExpectedPurity('925');
+                        setAlloyCode('SILVER_925');
+                      } else if (next === 'PLATINUM') {
+                        setExpectedPurity('950');
+                        setAlloyCode('PLATINUM_950');
+                      } else {
+                        setExpectedPurity('22K');
+                        setAlloyCode('22K');
+                      }
+                    }}
+                  >
+                    <option value="GOLD">Gold</option>
+                    <option value="SILVER">Silver</option>
+                    <option value="PLATINUM">Platinum</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="eyebrow mb-1 block">EXPECTED PURITY</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 22K, 916, 925, 950"
+                    value={expectedPurity}
+                    onChange={(e) => setExpectedPurity(e.target.value)}
+                    className="atelier-input py-1.5 text-[12px]"
+                  />
+                </div>
+                <div>
+                  <label className="eyebrow mb-1 block">MEASURED MASS (G)</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    placeholder="Measured weight in g"
+                    value={measuredMassG}
+                    onChange={(e) => setMeasuredMassG(e.target.value)}
+                    className="atelier-input py-1.5 text-[12px]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {(['MATERIAL_CERTIFICATE', 'ASSAY_REPORT'] as const).map((kind) => {
+                  const docs = (documentsQuery.data?.items || []).filter((d) => d.document_kind === kind);
+                  const selectedId = kind === 'MATERIAL_CERTIFICATE' ? selectedMaterialCertId : selectedAssayReportId;
+                  const activeDoc = docs.find((d) => d.id === selectedId) || docs[0];
+                  return (
+                    <div key={kind} className="space-y-1.5 rounded-lg border border-white/[0.07] bg-black/30 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="eyebrow">
+                          {kind === 'MATERIAL_CERTIFICATE' ? 'MATERIAL CERTIFICATE' : 'ASSAY REPORT'}
+                        </span>
+                        {activeDoc && (
+                          <span className="flex items-center gap-1 text-[10px] text-[#7be0b1]">
+                            <FileCheck2 size={11} /> {activeDoc.verification_status}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#c7c2b9] truncate">
+                        {activeDoc ? activeDoc.original_filename : 'No document uploaded (PDF, PNG, JPG)'}
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-[#f5f3ee] hover:border-[#d4af37]/50">
+                        <Upload size={12} />{' '}
+                        {docUploadingKind === kind
+                          ? 'Uploading...'
+                          : kind === 'MATERIAL_CERTIFICATE'
+                            ? 'Upload Material Certificate'
+                            : 'Upload Assay Report'}
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg"
+                          className="hidden"
+                          disabled={docUploadingKind !== null}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleEvidenceUpload(f, kind);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[#98938a]">
+                CAD geometry or entered metal type alone cannot verify physical composition. Metal Lock requires uploaded certificate/assay evidence and measured mass.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-3 border-t border-white/[0.08] pt-4">
+              <Button variant="ghost" onClick={() => setShowInspectionSetup(false)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={!activeCad || activeCad.status !== 'READY' || compareMutation.isPending || docUploadingKind !== null}
+                onClick={() => compareMutation.mutate(true)}
+              >
+                <Scale size={14} />{' '}
+                {compareMutation.isPending ? 'Running Inspection...' : 'Run Inspection'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

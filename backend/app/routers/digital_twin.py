@@ -7,7 +7,7 @@ from typing import Any, Dict, Literal, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
@@ -23,10 +23,45 @@ from app.services.cad_pipeline import (
 )
 from app.services.ledger import LedgerService
 from app.services.ledger_stub import Phase1LedgerStub, get_ledger_service
+from app.services.storage_service import fetch_private_evidence_bytes, store_private_evidence_file
 
 router = APIRouter(prefix="/digital-twin", tags=["3D Digital Twin"])
 
 MAX_CAD_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_EVIDENCE_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
+ALLOWED_EVIDENCE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+EVIDENCE_MIME_MAP = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+def _resolve_alloy_code(
+    alloy_code: Optional[str],
+    expected_metal_type: Optional[str],
+    expected_purity: Optional[str],
+) -> Optional[str]:
+    if alloy_code and alloy_code in ALLOY_DENSITIES_G_CM3:
+        return alloy_code
+    purity = (expected_purity or "").strip().upper()
+    if expected_metal_type == "SILVER":
+        return "SILVER_925"
+    if expected_metal_type == "PLATINUM":
+        return "PLATINUM_950"
+    if expected_metal_type == "GOLD":
+        if purity in ("24K", "999", "995"):
+            return "24K"
+        if purity in ("22K", "916"):
+            return "22K"
+        if purity in ("18K", "750"):
+            return "18K"
+        if purity in ("14K", "585"):
+            return "14K"
+        if purity in ("9K", "375"):
+            return "9K"
+    return purity if purity in ALLOY_DENSITIES_G_CM3 else None
 
 
 def _process_cad_background(
@@ -210,6 +245,107 @@ def download_model_glb(
     return FileResponse(path, media_type="model/gltf-binary", filename=f"{model_id}.glb")
 
 
+@router.post("/documents/upload", status_code=status.HTTP_201_CREATED)
+async def upload_evidence_document(
+    file: UploadFile = File(...),
+    document_kind: Literal["MATERIAL_CERTIFICATE", "ASSAY_REPORT"] = Form(...),
+    job_id: Optional[str] = Form(default=None),
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar")),
+    repo: BaseRepository = Depends(get_repository),
+):
+    """Upload a Material Certificate or Assay Report to protected store-isolated storage."""
+    if not file.filename:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Missing document filename.")
+
+    ext = Path(file.filename).suffix.lower()
+    if ext not in ALLOWED_EVIDENCE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported evidence format '{ext}'. Allowed: PDF, PNG, JPG, JPEG.",
+        )
+
+    if job_id:
+        job = repo.get_job_card(principal.store_id, job_id)
+        if not job:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referenced job card not found in this store.")
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Uploaded document is empty.")
+    if len(content) > MAX_EVIDENCE_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Evidence document exceeds 15 MB limit.",
+        )
+
+    doc_id = str(uuid4())
+    safe_name = Path(file.filename).name.replace("..", "_").replace("/", "_").replace("\\", "_")
+    mime_type = file.content_type or EVIDENCE_MIME_MAP.get(ext, "application/octet-stream")
+    digest = sha256_hex(content)
+
+    try:
+        local_path, bucket, object_key = store_private_evidence_file(
+            principal.store_id, doc_id, safe_name, content, mime_type
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    now = datetime.now(timezone.utc).isoformat()
+    record = {
+        "id": doc_id,
+        "store_id": principal.store_id,
+        "job_id": job_id or None,
+        "document_kind": document_kind,
+        "original_filename": safe_name,
+        "mime_type": mime_type,
+        "file_size_bytes": len(content),
+        "storage_bucket": bucket,
+        "storage_path": object_key,
+        "local_path": str(local_path),
+        "sha256": digest,
+        "verification_status": "UPLOADED",
+        "verification_notes": "Stored in private shop evidence vault; awaiting Three-Lock verification.",
+        "uploaded_by": principal.user_id,
+        "created_at": now,
+    }
+    created = repo.create_digital_twin_document(record)
+    return created
+
+
+@router.get("/documents")
+def list_evidence_documents(
+    job_id: Optional[str] = Query(default=None),
+    document_kind: Optional[Literal["MATERIAL_CERTIFICATE", "ASSAY_REPORT"]] = Query(default=None),
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar", "auditor")),
+    repo: BaseRepository = Depends(get_repository),
+):
+    items = repo.list_digital_twin_documents(principal.store_id, job_id=job_id, document_kind=document_kind)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/documents/{doc_id}/download")
+def download_evidence_document(
+    doc_id: str,
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar", "auditor")),
+    repo: BaseRepository = Depends(get_repository),
+):
+    doc = repo.get_digital_twin_document(principal.store_id, doc_id)
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence document not found in this store.")
+    content = fetch_private_evidence_bytes(
+        doc.get("storage_bucket") or "",
+        doc.get("storage_path") or "",
+        doc.get("local_path") or "",
+    )
+    if content is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file missing on storage.")
+    return Response(
+        content=content,
+        media_type=doc.get("mime_type") or "application/octet-stream",
+        headers={"Content-Disposition": f'inline; filename="{doc["original_filename"]}"'},
+    )
+
+
 class CompareRequest(BaseModel):
     cad_model_id: str
     as_made_model_id: Optional[str] = None
@@ -217,6 +353,13 @@ class CompareRequest(BaseModel):
     tolerance_mm: float = Field(default=0.35, gt=0.01, le=5.0)
     alloy_code: Optional[Literal["24K", "22K", "18K", "14K", "9K", "SILVER_925", "PLATINUM_950"]] = None
     measured_mass_g: Optional[float] = Field(default=None, gt=0)
+    expected_volume_cm3: Optional[float] = Field(default=None, gt=0)
+    permitted_volume_deviation_pct: float = Field(default=5.0, gt=0, le=50.0)
+    expected_metal_type: Optional[Literal["GOLD", "SILVER", "PLATINUM"]] = None
+    expected_purity: Optional[str] = None
+    material_certificate_id: Optional[str] = None
+    assay_report_id: Optional[str] = None
+    inspection_setup: bool = False
 
 
 @router.post("/compare", status_code=status.HTTP_201_CREATED)
@@ -244,6 +387,22 @@ def run_comparison(
     if as_made_model and (as_made_model["status"] != "READY" or not as_made_model.get("glb_path")):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="As-Made scan is not ready.")
 
+    material_cert = (
+        repo.get_digital_twin_document(principal.store_id, body.material_certificate_id)
+        if body.material_certificate_id
+        else None
+    )
+    if body.material_certificate_id and not material_cert:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Material Certificate not found in this store.")
+
+    assay_report = (
+        repo.get_digital_twin_document(principal.store_id, body.assay_report_id)
+        if body.assay_report_id
+        else None
+    )
+    if body.assay_report_id and not assay_report:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assay Report not found in this store.")
+
     inspection_id = str(uuid4())
     settings = get_settings()
     heatmap_path: Optional[Path] = None
@@ -266,18 +425,21 @@ def run_comparison(
             "lock_name": "Shape Lock",
             "status": shape_status,
             "result_label": "Within Tolerance" if shape_status == "PASS" else "Exceeds Tolerance",
-            "measured_value": f"{max_dev:.4f} mm max (RMS {deviation['rms_deviation_mm']:.4f} mm)",
+            "measured_value": f"{max_dev:.4f} mm max (RMS {deviation['rms_deviation_mm']:.4f} mm · Mean {deviation['mean_abs_deviation_mm']:.4f} mm)",
             "expected_value": f"<= {body.tolerance_mm:.2f} mm",
-            "explanation": f"{deviation['within_tolerance_pct']:.1f}% of surface vertices within ±{body.tolerance_mm:.2f} mm ({deviation['alignment_method']}).",
+            "explanation": (
+                f"CAD Master ({cad_model['original_filename']}) vs As-Made ({as_made_model['original_filename']}): "
+                f"{deviation['within_tolerance_pct']:.1f}% of vertices within ±{body.tolerance_mm:.2f} mm ({deviation['alignment_method']})."
+            ),
         }
     else:
         shape_lock = {
             "lock_name": "Shape Lock",
-            "status": "AWAITING_REFERENCE_MODEL",
-            "result_label": "Awaiting Reference Model",
+            "status": "AWAITING_DATA" if body.inspection_setup else "AWAITING_REFERENCE_MODEL",
+            "result_label": "Awaiting Data" if body.inspection_setup else "Awaiting Reference Model",
             "measured_value": "Awaiting As-Made Scan",
             "expected_value": f"<= {body.tolerance_mm:.2f} mm",
-            "explanation": "Deviation analysis unavailable. Upload an As-Made 3D scan.",
+            "explanation": "Both Approved CAD Master and As-Made 3D model are required. Upload an As-Made scan to run deviation analysis.",
         }
 
     # 2. VOLUME LOCK (validates watertightness, winding consistency, degenerate faces)
@@ -299,6 +461,21 @@ def run_comparison(
                 f"Degenerate faces: {degenerate_faces}. Enclosed volume cannot be certified."
             ),
         }
+    elif body.expected_volume_cm3 is not None:
+        vol_diff_cm3 = float(cad_vol_cm3) - float(body.expected_volume_cm3)
+        vol_diff_pct = (abs(vol_diff_cm3) / float(body.expected_volume_cm3)) * 100.0
+        vol_status = "PASS" if vol_diff_pct <= body.permitted_volume_deviation_pct else "FAIL"
+        volume_lock = {
+            "lock_name": "Volume Lock",
+            "status": vol_status,
+            "result_label": "Within Volume Band" if vol_status == "PASS" else "Volume Deviation Exceeded",
+            "measured_value": f"{cad_vol_cm3:.4f} cm³ ({cad_vol_cm3 * 1000:.1f} mm³) · {vol_diff_pct:.2f}% diff",
+            "expected_value": f"{body.expected_volume_cm3:.4f} cm³ (±{body.permitted_volume_deviation_pct:.1f}%)",
+            "explanation": (
+                f"Watertight manifold mesh. Actual {cad_vol_cm3:.4f} cm³ vs expected {body.expected_volume_cm3:.4f} cm³ "
+                f"({vol_diff_cm3:+.4f} cm³ / {vol_diff_pct:.2f}% vs ±{body.permitted_volume_deviation_pct:.1f}% permitted)."
+            ),
+        }
     elif job and job.get("returned_piece_g") is not None:
         ret_g = float(job["returned_piece_g"])
         exp_min = float(job["expected_min_g"])
@@ -312,6 +489,15 @@ def run_comparison(
             "expected_value": f"{exp_min:.2f}–{exp_max:.2f} g band",
             "explanation": f"Watertight manifold mesh ({meta.get('triangle_count', 0)} triangles) paired with job return weight.",
         }
+    elif body.inspection_setup:
+        volume_lock = {
+            "lock_name": "Volume Lock",
+            "status": "AWAITING_DATA",
+            "result_label": "Awaiting Expected Volume",
+            "measured_value": f"{cad_vol_cm3:.4f} cm³ ({cad_vol_cm3 * 1000:.1f} mm³)",
+            "expected_value": f"Expected volume (±{body.permitted_volume_deviation_pct:.1f}%)",
+            "explanation": "Mesh is watertight and valid, but no expected volume specification was provided.",
+        }
     else:
         volume_lock = {
             "lock_name": "Volume Lock",
@@ -323,17 +509,37 @@ def run_comparison(
         }
 
     # 3. METAL LOCK: Expected mass = Valid volume (cm^3) * Material density (g/cm^3)
-    eff_alloy = body.alloy_code or (job.get("purity_karat") if job else None)
+    eff_alloy = _resolve_alloy_code(
+        body.alloy_code,
+        body.expected_metal_type,
+        body.expected_purity or (job.get("purity_karat") if job else None),
+    )
     eff_measured_mass = body.measured_mass_g
     if eff_measured_mass is None and job and job.get("returned_piece_g") is not None:
         eff_measured_mass = float(job["returned_piece_g"])
 
-    if cad_vol_cm3 is not None and eff_alloy in ALLOY_DENSITIES_G_CM3 and eff_measured_mass is not None:
+    has_evidence_docs = bool(material_cert or assay_report)
+    if body.inspection_setup and not has_evidence_docs:
+        evidence_missing_reason = (
+            "CAD geometry and entered metal/purity alone cannot verify physical composition. "
+            "Upload a Material Certificate or Assay Report to verify Metal Lock."
+        )
+        metal_lock = {
+            "lock_name": "Metal Lock",
+            "status": "AWAITING_DATA",
+            "result_label": "Awaiting Evidence",
+            "measured_value": "Awaiting Certificate / Assay",
+            "expected_value": f"{body.expected_metal_type or 'Metal'} {body.expected_purity or eff_alloy or ''}".strip() or "Material Certificate + Assay Report",
+            "explanation": evidence_missing_reason,
+        }
+    elif cad_vol_cm3 is not None and eff_alloy in ALLOY_DENSITIES_G_CM3 and eff_measured_mass is not None:
         density = ALLOY_DENSITIES_G_CM3[eff_alloy]
         expected_mass_g = cad_vol_cm3 * density
         discrepancy_g = eff_measured_mass - expected_mass_g
         pct_discrepancy = (abs(discrepancy_g) / expected_mass_g) * 100.0 if expected_mass_g > 0 else 0.0
         metal_status = "PASS" if pct_discrepancy <= 2.0 else "WARNING" if pct_discrepancy <= 5.0 else "FAIL"
+        evidence_names = [d["original_filename"] for d in (material_cert, assay_report) if d]
+        evidence_note = f" Evidence: {', '.join(evidence_names)}." if evidence_names else ""
         metal_lock = {
             "lock_name": "Metal Lock",
             "status": metal_status,
@@ -342,7 +548,7 @@ def run_comparison(
             "expected_value": f"{expected_mass_g:.3f} g (±2%)",
             "explanation": (
                 f"Expected mass = {cad_vol_cm3:.4f} cm³ × {density:.2f} g/cm³ = {expected_mass_g:.3f} g. "
-                f"Discrepancy: {discrepancy_g:+.3f} g ({pct_discrepancy:.2f}%)."
+                f"Discrepancy: {discrepancy_g:+.3f} g ({pct_discrepancy:.2f}%).{evidence_note}"
             ),
         }
     else:
@@ -351,8 +557,12 @@ def run_comparison(
             "status": "AWAITING_DATA",
             "result_label": "Awaiting Data",
             "measured_value": "Awaiting Data",
-            "expected_value": "Valid volume + alloy + measured mass",
-            "explanation": "Requires watertight volume, selected alloy density, and trusted measured mass (g).",
+            "expected_value": "Valid volume + alloy + measured mass + evidence",
+            "explanation": (
+                "Requires watertight volume, expected metal/purity, uploaded certificate/assay evidence, and measured mass (g)."
+                if body.inspection_setup
+                else "Requires watertight volume, selected alloy density, and trusted measured mass (g)."
+            ),
         }
 
     statuses = [shape_lock["status"], volume_lock["status"], metal_lock["status"]]
@@ -380,6 +590,16 @@ def run_comparison(
         )
     )
 
+    setup_config = {
+        "expected_volume_cm3": body.expected_volume_cm3,
+        "permitted_volume_deviation_pct": body.permitted_volume_deviation_pct,
+        "expected_metal_type": body.expected_metal_type,
+        "expected_purity": body.expected_purity,
+        "material_certificate_id": body.material_certificate_id,
+        "assay_report_id": body.assay_report_id,
+        "inspection_setup": body.inspection_setup,
+    }
+
     row = {
         "id": inspection_id,
         "store_id": principal.store_id,
@@ -393,6 +613,7 @@ def run_comparison(
         "metal_lock_json": json.dumps(metal_lock),
         "overall_status": overall,
         "heatmap_glb_path": str(heatmap_path) if heatmap_path else None,
+        "setup_config_json": json.dumps(setup_config),
         "report_hash": report_hash,
         "created_by": principal.user_id,
         "created_at": now,
