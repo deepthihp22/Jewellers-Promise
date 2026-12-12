@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import get_settings
 from app.core.security import AuthPrincipal, require_roles
 from app.db import get_repository
-from app.routers import analytics, auth, billing, customers, dashboard, exchange, inventory, jobs, ledger, orders, rates, verify
+from app.routers import analytics, auth, billing, customers, dashboard, digital_twin, exchange, inventory, jobs, ledger, orders, rates, verify
 from app.services.ledger import LedgerService
 from app.services.ledger_stub import set_ledger_service
 
@@ -145,6 +145,7 @@ def create_app() -> FastAPI:
     app.include_router(verify.router, prefix=settings.api_v1_prefix)
     app.include_router(analytics.router, prefix=settings.api_v1_prefix)
     app.include_router(dashboard.router, prefix=settings.api_v1_prefix)
+    app.include_router(digital_twin.router, prefix=settings.api_v1_prefix)
 
     return app
 

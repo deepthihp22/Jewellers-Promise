@@ -30,7 +30,8 @@ class AuthPrincipal:
     full_name: str
     store_id: str
     role: str  # owner | manager | staff | karigar | customer | auditor
-    auth_mode: str  # SUPABASE_JWT | DEMO_SIGNED_TOKEN
+    auth_mode: str  # SUPABASE_JWT | SHOP_AUTH_JWT | DEMO_SIGNED_TOKEN
+    shop_code: Optional[str] = None
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -54,6 +55,43 @@ def _get_signing_secret() -> bytes:
     generated = secrets.token_urlsafe(48)
     secret_file.write_text(generated, encoding="utf-8")
     return generated.encode("utf-8")
+
+
+def issue_shop_access_token(
+    user_id: str,
+    email: str,
+    full_name: str,
+    store_id: str,
+    role: str = "owner",
+    shop_code: Optional[str] = None,
+    ttl_seconds: int = 86400,
+) -> str:
+    """Issue a server-signed HS256 JWT for authenticated shopkeeper sessions."""
+    if role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid role '{role}'. Allowed: {VALID_ROLES}",
+        )
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
+    now = int(time.time())
+    payload = _b64url_encode(
+        json.dumps(
+            {
+                "sub": user_id,
+                "email": email,
+                "full_name": full_name,
+                "store_id": store_id,
+                "role": role,
+                "shop_code": shop_code,
+                "iss": "jewelers-promise-shop",
+                "iat": now,
+                "exp": now + ttl_seconds,
+            }
+        ).encode("utf-8")
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = hmac.new(_get_signing_secret(), signing_input, hashlib.sha256).digest()
+    return f"{header}.{payload}.{_b64url_encode(sig)}"
 
 
 def issue_signed_demo_token(
@@ -149,12 +187,21 @@ def decode_principal(token: str) -> AuthPrincipal:
                     detail="Invalid or expired authentication token.",
                 )
 
-    # 2. Try Demo signed token when DEMO_MODE=true
-    if settings.demo_mode:
-        try:
-            claims = verify_hs256_jwt(token, _get_signing_secret())
-            if claims.get("iss") != "jewelers-promise-demo":
-                raise ValueError("Invalid token issuer.")
+    # 2. Try Shopkeeper Auth JWT (works in all modes) and Demo signed token (when DEMO_MODE=true)
+    try:
+        claims = verify_hs256_jwt(token, _get_signing_secret())
+        issuer = claims.get("iss")
+        if issuer == "jewelers-promise-shop":
+            return AuthPrincipal(
+                user_id=claims["sub"],
+                email=claims.get("email", ""),
+                full_name=claims.get("full_name", "Shopkeeper"),
+                store_id=claims["store_id"],
+                role=claims.get("role", "owner"),
+                auth_mode="SHOP_AUTH_JWT",
+                shop_code=claims.get("shop_code"),
+            )
+        if issuer == "jewelers-promise-demo" and settings.demo_mode:
             return AuthPrincipal(
                 user_id=claims["sub"],
                 email=claims["email"],
@@ -163,11 +210,11 @@ def decode_principal(token: str) -> AuthPrincipal:
                 role=claims.get("role", "owner"),
                 auth_mode="DEMO_SIGNED_TOKEN",
             )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"Authentication failed: {exc}",
-            ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Authentication failed: {exc}",
+        ) from exc
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -276,6 +323,24 @@ def verify_pin(pin: str, salt_hex: str, expected_hash_hex: str) -> bool:
     """Constant-time PIN verification against stored PBKDF2-HMAC-SHA256 hash."""
     try:
         _, actual_hash = hash_pin(pin, salt_hex=salt_hex)
+    except ValueError:
+        return False
+    return hmac.compare_digest(actual_hash, expected_hash_hex)
+
+
+def hash_password(password: str, salt_hex: Optional[str] = None) -> tuple[str, str]:
+    """Hash a shopkeeper password using PBKDF2-HMAC-SHA256 with a 16-byte random salt."""
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PIN_PBKDF2_ITERATIONS)
+    return salt.hex(), digest.hex()
+
+
+def verify_password(password: str, salt_hex: str, expected_hash_hex: str) -> bool:
+    """Constant-time password verification against stored PBKDF2-HMAC-SHA256 hash."""
+    try:
+        _, actual_hash = hash_password(password, salt_hex=salt_hex)
     except ValueError:
         return False
     return hmac.compare_digest(actual_hash, expected_hash_hex)

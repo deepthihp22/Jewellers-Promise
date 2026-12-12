@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
 import { createInventoryItemApi, fetchInventory, patchInventoryStatusApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { validateHuidFormat } from '@/lib/demo-store';
+import { validateHuidFormat } from '@/lib/utils';
 import { InventoryLifecycle } from '@/lib/types';
 import { formatGrams } from '@/lib/utils';
 

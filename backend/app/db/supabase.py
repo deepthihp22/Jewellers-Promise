@@ -1641,3 +1641,215 @@ class SupabaseRepository(BaseRepository):
 
         self._run_atomic(_op)
         return self.get_invoice(store_id, invoice_id) or {}
+
+    # --- Shopkeeper Accounts & Auth ---
+    def create_shop_account_atomic(
+        self,
+        store: Dict[str, Any],
+        profile: Dict[str, Any],
+        member: Dict[str, Any],
+        account: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO stores (id, name, legal_name, gstin, bis_registration_no, city, state, address, phone, is_demo, created_at, updated_at)
+                       VALUES (%(id)s, %(name)s, %(legal_name)s, %(gstin)s, %(bis_registration_no)s, %(city)s, %(state)s, %(address)s, %(phone)s, %(is_demo)s, %(created_at)s, %(updated_at)s)""",
+                    {**store, "is_demo": bool(store.get("is_demo", False))},
+                )
+                cur.execute(
+                    """INSERT INTO profiles (id, email, full_name, phone, preferred_language, created_at, updated_at)
+                       VALUES (%(id)s, %(email)s, %(full_name)s, %(phone)s, %(preferred_language)s, %(created_at)s, %(updated_at)s)""",
+                    profile,
+                )
+                cur.execute(
+                    """INSERT INTO store_members (id, store_id, user_id, role, is_active, created_at, updated_at)
+                       VALUES (%(id)s, %(store_id)s, %(user_id)s, %(role)s, %(is_active)s, %(created_at)s, %(updated_at)s)""",
+                    {**member, "is_active": bool(member.get("is_active", True))},
+                )
+                cur.execute(
+                    """INSERT INTO shop_accounts (id, store_id, user_id, shop_code, mobile_number, password_salt, password_hash, role, reset_token_hash, reset_expires_at, is_active, created_at, updated_at)
+                       VALUES (%(id)s, %(store_id)s, %(user_id)s, %(shop_code)s, %(mobile_number)s, %(password_salt)s, %(password_hash)s, %(role)s, %(reset_token_hash)s, %(reset_expires_at)s, %(is_active)s, %(created_at)s, %(updated_at)s)""",
+                    account,
+                )
+        return self.get_shop_account_by_identifier(account["shop_code"]) or account
+
+    def get_shop_account_by_identifier(self, identifier: str) -> Optional[Dict[str, Any]]:
+        ident = identifier.strip()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT sa.*, s.name AS store_name, s.city AS store_city, p.full_name, p.email
+                       FROM shop_accounts sa
+                       JOIN stores s ON s.id = sa.store_id
+                       JOIN profiles p ON p.id = sa.user_id
+                       WHERE (UPPER(sa.shop_code) = UPPER(%s) OR sa.mobile_number = %s) AND sa.is_active = 1""",
+                    (ident, ident),
+                )
+                row = cur.fetchone()
+                return dict(row) if row else None
+
+    def set_shop_reset_token(
+        self, account_id: str, reset_token_hash: str, expires_at: str
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE shop_accounts SET reset_token_hash = %s, reset_expires_at = %s, updated_at = %s WHERE id = %s",
+                    (reset_token_hash, expires_at, now, account_id),
+                )
+
+    def reset_shop_password(
+        self, reset_token_hash: str, password_salt: str, password_hash: str, now_iso: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM shop_accounts WHERE reset_token_hash = %s AND is_active = 1",
+                    (reset_token_hash,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                rec = dict(row)
+                if not rec.get("reset_expires_at") or rec["reset_expires_at"] < now_iso:
+                    return None
+                cur.execute(
+                    """UPDATE shop_accounts
+                       SET password_salt = %s, password_hash = %s, reset_token_hash = NULL, reset_expires_at = NULL, updated_at = %s
+                       WHERE id = %s""",
+                    (password_salt, password_hash, now_iso, rec["id"]),
+                )
+                shop_code = rec["shop_code"]
+        return self.get_shop_account_by_identifier(shop_code)
+
+    # --- 3D Digital Twin CAD Models & Inspections ---
+    def create_cad_model(self, model: Dict[str, Any]) -> Dict[str, Any]:
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO cad_models (
+                         id, store_id, job_id, role_kind, original_filename, original_format,
+                         original_path, glb_path, file_size_bytes, status, error_message,
+                         metadata_json, uploaded_by, created_at, updated_at
+                       ) VALUES (
+                         %(id)s, %(store_id)s, %(job_id)s, %(role_kind)s, %(original_filename)s, %(original_format)s,
+                         %(original_path)s, %(glb_path)s, %(file_size_bytes)s, %(status)s, %(error_message)s,
+                         %(metadata_json)s, %(uploaded_by)s, %(created_at)s, %(updated_at)s
+                       )""",
+                    model,
+                )
+        return self.get_cad_model(model["store_id"], model["id"]) or model
+
+    def update_cad_model(
+        self, store_id: str, model_id: str, updates: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        allowed = {"glb_path", "status", "error_message", "metadata_json", "job_id", "updated_at"}
+        cols = [k for k in updates.keys() if k in allowed]
+        if not cols:
+            return self.get_cad_model(store_id, model_id)
+        set_clause = ", ".join(f"{c} = %({c})s" for c in cols)
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE cad_models SET {set_clause} WHERE store_id = %(store_id)s AND id = %(id)s",
+                    {**{c: updates[c] for c in cols}, "store_id": store_id, "id": model_id},
+                )
+        return self.get_cad_model(store_id, model_id)
+
+    def list_cad_models(
+        self, store_id: str, job_id: Optional[str] = None, role_kind: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM cad_models WHERE store_id = %s"
+        params: List[Any] = [store_id]
+        if job_id:
+            sql += " AND job_id = %s"
+            params.append(job_id)
+        if role_kind:
+            sql += " AND role_kind = %s"
+            params.append(role_kind)
+        sql += " ORDER BY created_at DESC"
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                rows = cur.fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    d["metadata"] = json.loads(d["metadata_json"]) if d.get("metadata_json") else None
+                    out.append(d)
+                return out
+
+    def get_cad_model(self, store_id: str, model_id: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM cad_models WHERE store_id = %s AND id = %s",
+                    (store_id, model_id),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                d = dict(row)
+                d["metadata"] = json.loads(d["metadata_json"]) if d.get("metadata_json") else None
+                return d
+
+    def create_digital_twin_inspection(self, inspection: Dict[str, Any]) -> Dict[str, Any]:
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO digital_twin_inspections (
+                         id, store_id, job_id, cad_model_id, as_made_model_id, tolerance_mm,
+                         deviation_json, shape_lock_json, volume_lock_json, metal_lock_json,
+                         overall_status, heatmap_glb_path, report_hash, created_by, created_at
+                       ) VALUES (
+                         %(id)s, %(store_id)s, %(job_id)s, %(cad_model_id)s, %(as_made_model_id)s, %(tolerance_mm)s,
+                         %(deviation_json)s, %(shape_lock_json)s, %(volume_lock_json)s, %(metal_lock_json)s,
+                         %(overall_status)s, %(heatmap_glb_path)s, %(report_hash)s, %(created_by)s, %(created_at)s
+                       )""",
+                    inspection,
+                )
+        return self.get_digital_twin_inspection(inspection["store_id"], inspection["id"]) or inspection
+
+    def list_digital_twin_inspections(
+        self, store_id: str, job_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM digital_twin_inspections WHERE store_id = %s"
+        params: List[Any] = [store_id]
+        if job_id:
+            sql += " AND job_id = %s"
+            params.append(job_id)
+        sql += " ORDER BY created_at DESC"
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                rows = cur.fetchall()
+                out = []
+                for r in rows:
+                    d = dict(r)
+                    d["deviation"] = json.loads(d["deviation_json"]) if d.get("deviation_json") else None
+                    d["shape_lock"] = json.loads(d["shape_lock_json"])
+                    d["volume_lock"] = json.loads(d["volume_lock_json"])
+                    d["metal_lock"] = json.loads(d["metal_lock_json"])
+                    out.append(d)
+                return out
+
+    def get_digital_twin_inspection(
+        self, store_id: str, inspection_id: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM digital_twin_inspections WHERE store_id = %s AND id = %s",
+                    (store_id, inspection_id),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                d = dict(row)
+                d["deviation"] = json.loads(d["deviation_json"]) if d.get("deviation_json") else None
+                d["shape_lock"] = json.loads(d["shape_lock_json"])
+                d["volume_lock"] = json.loads(d["volume_lock_json"])
+                d["metal_lock"] = json.loads(d["metal_lock_json"])
+                return d

@@ -75,7 +75,7 @@ export default function BillingPage() {
             gold_weight_g: weightG,
             wastage_g: '0.000',
             applicable_rate_per_gram_inr: ratePerG,
-            rate_status: 'DEMO',
+            rate_status: 'MANUAL',
             making_charge_type: 'PERCENTAGE',
             making_charge_value: makingPct || '0',
             other_charges_inr: '0.00',

@@ -2,44 +2,42 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { demoLogin, fetchApiHealth, fetchMe, setMyPin } from './api';
-import { useDemoStore } from './demo-store';
+import { fetchMe, loginShopApi, logoutShopApi, registerShopApi, setMyPin } from './api';
 import { AuthPrincipal, UserRole } from './types';
 
 const TOKEN_STORAGE_KEY = 'jp_auth_token';
 const PRINCIPAL_STORAGE_KEY = 'jp_auth_principal';
 
-const DEMO_EMAILS: Record<UserRole, string> = {
-  owner: 'meena@jewellerspromise.demo',
-  manager: 'kavya@jewellerspromise.demo',
-  staff: 'arjun@jewellerspromise.demo',
-  karigar: 'murugan@jewellerspromise.demo',
-  auditor: 'auditor@jewellerspromise.demo',
-  customer: 'anita@jewellerspromise.demo',
-};
+interface RegisterShopPayload {
+  shop_name: string;
+  owner_name: string;
+  mobile_number: string;
+  password: string;
+  city: string;
+  state: string;
+  email?: string;
+  gstin?: string;
+}
 
 interface AuthContextValue {
   token: string | null;
   principal: AuthPrincipal | null;
   role: UserRole;
-  apiOnline: boolean;
-  demoMode: boolean;
+  isAuthenticated: boolean;
   isAuthenticating: boolean;
   authError: string | null;
-  loginAsRole: (role: UserRole, email?: string) => Promise<void>;
+  login: (identifier: string, password: string) => Promise<void>;
+  register: (payload: RegisterShopPayload) => Promise<{ shop_code?: string }>;
   setPin: (pin: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
-  const { role: demoRole, setRole: setDemoRole } = useDemoStore();
   const [token, setToken] = useState<string | null>(null);
   const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
-  const [apiOnline, setApiOnline] = useState(false);
-  const [demoMode, setDemoMode] = useState(true);
   const [isAuthenticating, setIsAuthenticating] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -56,106 +54,113 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           window.sessionStorage.removeItem(PRINCIPAL_STORAGE_KEY);
         }
       }
-      if (nextPrincipal) {
-        setDemoRole(nextPrincipal.role);
-      }
     },
-    [setDemoRole]
+    []
   );
 
-  const loginAsRole = useCallback(
-    async (targetRole: UserRole, customEmail?: string) => {
+  const login = useCallback(
+    async (identifier: string, password: string) => {
       setIsAuthenticating(true);
       setAuthError(null);
-      setDemoRole(targetRole);
       try {
-        const email = customEmail || DEMO_EMAILS[targetRole];
-        const res = await demoLogin(email, targetRole);
-        persistSession(res.access_token, res.principal);
-        setApiOnline(true);
+        const res = await loginShopApi(identifier, password);
+        persistSession(res.access_token, {
+          ...res.principal,
+          shop_code: res.shop_code || res.principal.shop_code,
+          store_name: res.store_name || res.principal.store_name,
+        });
         await queryClient.invalidateQueries();
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+        const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+        setAuthError(msg);
+        throw err;
       } finally {
         setIsAuthenticating(false);
       }
     },
-    [persistSession, queryClient, setDemoRole]
+    [persistSession, queryClient]
+  );
+
+  const register = useCallback(
+    async (payload: RegisterShopPayload) => {
+      setIsAuthenticating(true);
+      setAuthError(null);
+      try {
+        const res = await registerShopApi(payload);
+        persistSession(res.access_token, {
+          ...res.principal,
+          shop_code: res.shop_code || res.principal.shop_code,
+          store_name: res.store_name || res.principal.store_name,
+        });
+        await queryClient.invalidateQueries();
+        return { shop_code: res.shop_code };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Registration failed.';
+        setAuthError(msg);
+        throw err;
+      } finally {
+        setIsAuthenticating(false);
+      }
+    },
+    [persistSession, queryClient]
   );
 
   const setPin = useCallback(
     async (pin: string) => {
-      if (!token) throw new Error('Authenticate with the backend before setting a PIN.');
+      if (!token) throw new Error('Sign in before setting a confirmation PIN.');
       await setMyPin(token, pin);
     },
     [token]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    if (token) {
+      await logoutShopApi(token).catch(() => {});
+    }
     persistSession(null, null);
     queryClient.clear();
-  }, [persistSession, queryClient]);
+  }, [persistSession, queryClient, token]);
 
   useEffect(() => {
     let cancelled = false;
-    async function bootstrap() {
+    async function restoreSession() {
       setIsAuthenticating(true);
       try {
-        const health = await fetchApiHealth();
-        if (cancelled) return;
-        setApiOnline(health.status === 'ok');
-        setDemoMode(Boolean(health.demo_mode ?? true));
-
         const savedToken =
           typeof window !== 'undefined' ? window.sessionStorage.getItem(TOKEN_STORAGE_KEY) : null;
-        if (savedToken) {
-          try {
-            const me = await fetchMe(savedToken);
-            if (!cancelled) {
-              persistSession(savedToken, me);
-              setIsAuthenticating(false);
-              return;
-            }
-          } catch {
-            // Token invalid/expired; fall through to demo login if enabled
-          }
+        if (!savedToken) {
+          if (!cancelled) setIsAuthenticating(false);
+          return;
         }
-
-        if (health.demo_mode) {
-          const res = await demoLogin(DEMO_EMAILS[demoRole] || DEMO_EMAILS.owner, demoRole);
-          if (!cancelled) {
-            persistSession(res.access_token, res.principal);
-          }
+        const me = await fetchMe(savedToken);
+        if (!cancelled) {
+          persistSession(savedToken, me);
         }
       } catch {
         if (!cancelled) {
-          setApiOnline(false);
+          persistSession(null, null);
         }
       } finally {
-        if (!cancelled) {
-          setIsAuthenticating(false);
-        }
+        if (!cancelled) setIsAuthenticating(false);
       }
     }
-    void bootstrap();
+    void restoreSession();
     return () => {
       cancelled = true;
     };
-    // Run once on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [persistSession]);
 
   return (
     <AuthContext.Provider
       value={{
         token,
         principal,
-        role: principal?.role || demoRole,
-        apiOnline,
-        demoMode,
+        role: principal?.role || 'owner',
+        isAuthenticated: Boolean(token && principal),
         isAuthenticating,
         authError,
-        loginAsRole,
+        login,
+        register,
         setPin,
         logout,
       }}

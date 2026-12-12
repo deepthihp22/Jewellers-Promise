@@ -382,3 +382,67 @@ class BaseRepository(ABC):
         self, store_id: str, invoice_id: str, idempotency_key: str
     ) -> Optional[Dict[str, Any]]:
         """Look up an existing payment/refund by idempotency key."""
+
+    # --- Shopkeeper Accounts & Auth ---
+    @abstractmethod
+    def create_shop_account_atomic(
+        self,
+        store: Dict[str, Any],
+        profile: Dict[str, Any],
+        member: Dict[str, Any],
+        account: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Atomically register a new shop, owner profile, membership, and password-hashed shop account."""
+
+    @abstractmethod
+    def get_shop_account_by_identifier(self, identifier: str) -> Optional[Dict[str, Any]]:
+        """Lookup active shop account by shop_code or mobile_number."""
+
+    @abstractmethod
+    def set_shop_reset_token(
+        self, account_id: str, reset_token_hash: str, expires_at: str
+    ) -> None:
+        """Store a hashed password reset token with expiry."""
+
+    @abstractmethod
+    def reset_shop_password(
+        self, reset_token_hash: str, password_salt: str, password_hash: str, now_iso: str
+    ) -> Optional[Dict[str, Any]]:
+        """Verify non-expired reset token and update password hash atomically."""
+
+    # --- 3D Digital Twin CAD Models & Inspections ---
+    @abstractmethod
+    def create_cad_model(self, model: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist a newly uploaded CAD or As-Made 3D model record."""
+
+    @abstractmethod
+    def update_cad_model(
+        self, store_id: str, model_id: str, updates: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Update CAD model conversion status, GLB path, and extracted geometry metadata."""
+
+    @abstractmethod
+    def list_cad_models(
+        self, store_id: str, job_id: Optional[str] = None, role_kind: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """List store-scoped CAD / As-Made models."""
+
+    @abstractmethod
+    def get_cad_model(self, store_id: str, model_id: str) -> Optional[Dict[str, Any]]:
+        """Fetch a single store-scoped CAD model record."""
+
+    @abstractmethod
+    def create_digital_twin_inspection(self, inspection: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist a real CAD-to-As-Made inspection & Three-Lock result."""
+
+    @abstractmethod
+    def list_digital_twin_inspections(
+        self, store_id: str, job_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """List store-scoped Digital Twin inspections."""
+
+    @abstractmethod
+    def get_digital_twin_inspection(
+        self, store_id: str, inspection_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch a single store-scoped Digital Twin inspection."""

@@ -209,14 +209,96 @@ export interface AuthPrincipal {
   email: string;
   full_name: string;
   store_id: string;
+  store_name?: string | null;
+  shop_code?: string | null;
   role: UserRole;
-  auth_mode: 'SUPABASE_JWT' | 'DEMO_SIGNED_TOKEN';
+  auth_mode: 'SUPABASE_JWT' | 'SHOP_AUTH_JWT' | 'DEMO_SIGNED_TOKEN';
 }
 
-export interface DemoLoginResponse {
+export interface ShopAuthResponse {
   access_token: string;
   token_type: 'bearer';
+  shop_code?: string;
+  store_name?: string;
   principal: AuthPrincipal;
+}
+
+export type CadModelStatus = 'QUEUED' | 'PROCESSING' | 'READY' | 'FAILED';
+export type CadRoleKind = 'CAD_MASTER' | 'AS_MADE';
+export type LockCheckStatus =
+  | 'PASS'
+  | 'WARNING'
+  | 'FAIL'
+  | 'AWAITING_DATA'
+  | 'AWAITING_REFERENCE_MODEL'
+  | 'INVALID_MESH';
+
+export interface CadModelRecord {
+  id: string;
+  store_id: string;
+  job_id?: string | null;
+  role_kind: CadRoleKind;
+  original_filename: string;
+  original_format: string;
+  file_size_bytes: number;
+  status: CadModelStatus;
+  error_message?: string | null;
+  metadata?: {
+    unit_system?: string;
+    source_units?: string;
+    dimensions_mm?: { x?: number | null; y?: number | null; z?: number | null } | null;
+    volume_cm3?: number | null;
+    surface_area_mm2?: number | null;
+    is_watertight?: boolean;
+    is_winding_consistent?: boolean;
+    degenerate_faces?: number;
+    mesh_valid?: boolean;
+    vertex_count?: number | null;
+    triangle_count?: number | null;
+    component_count?: number;
+    components?: string[];
+    unit_note?: string;
+  } | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DigitalTwinLockItem {
+  lock_name: 'Shape Lock' | 'Volume Lock' | 'Metal Lock';
+  status: LockCheckStatus;
+  result_label: string;
+  measured_value: string;
+  expected_value: string;
+  explanation: string;
+}
+
+export interface BackendDigitalTwinInspection {
+  id: string;
+  store_id: string;
+  job_id?: string | null;
+  cad_model_id: string;
+  as_made_model_id?: string | null;
+  tolerance_mm: string;
+  deviation?: {
+    min_deviation_mm: number;
+    max_deviation_mm: number;
+    mean_abs_deviation_mm: number;
+    rms_deviation_mm: number;
+    within_tolerance_pct: number;
+    exceeds_tolerance_pct: number;
+    tolerance_mm: number;
+    cad_volume_cm3: number | null;
+    as_made_volume_cm3: number | null;
+    alignment_method: string;
+    limitations: string;
+  } | null;
+  shape_lock: DigitalTwinLockItem;
+  volume_lock: DigitalTwinLockItem;
+  metal_lock: DigitalTwinLockItem;
+  overall_status: LockCheckStatus;
+  heatmap_glb_path?: string | null;
+  report_hash: string;
+  created_at: string;
 }
 
 export interface GoldRateRecord {

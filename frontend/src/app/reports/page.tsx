@@ -77,7 +77,7 @@ export default function BusinessReportingPage() {
             <div className="flex items-center gap-2 font-editorial text-[20px] font-medium text-[#f5f3ee]">
               <BarChart3 size={16} className="text-[#e7cc78]" /> Monthly Volume
             </div>
-            <Pill tone="neutral">LIVE DB</Pill>
+            <Pill tone="neutral">STORE VOLUME</Pill>
           </div>
           <div className="mt-5 h-[230px]">
             {chartData.length === 0 ? (

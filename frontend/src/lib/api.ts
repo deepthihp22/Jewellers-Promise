@@ -2,12 +2,14 @@ import {
   AnalyticsOverviewResponse,
   ApiHealthResponse,
   AuthPrincipal,
+  BackendDigitalTwinInspection,
   BackendInventoryRecord,
   BackendJobCard,
   BackendLedgerEntry,
+  CadModelRecord,
+  CadRoleKind,
   CustomerRecord,
   DashboardSummaryResponse,
-  DemoLoginResponse,
   ExchangeQuoteResponse,
   ExchangeTransactionCreateResponse,
   ExchangeTransactionRecord,
@@ -20,15 +22,16 @@ import {
   OrderStatus,
   PaymentMethod,
   PublicVerifyResponse,
+  ShopAuthResponse,
   AnalyticsFinding,
-  UserRole,
 } from './types';
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:8000/api/v1';
 
 export const APP_BASE_URL =
-  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
+  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') ||
+  (typeof window !== 'undefined' ? window.location.origin : '');
 
 export class ApiError extends Error {
   status: number;
@@ -93,25 +96,52 @@ async function apiFetch<T>(
   return data as T;
 }
 
-// Health & Auth
+// Health & Shopkeeper Auth
 export async function fetchApiHealth(): Promise<ApiHealthResponse> {
   return apiFetch<ApiHealthResponse>('/health');
 }
 
-export async function demoLogin(
-  email: string,
-  role: UserRole,
-  storeId?: string,
-  fullName?: string
-): Promise<DemoLoginResponse> {
-  return apiFetch<DemoLoginResponse>('/auth/demo-login', {
+export async function registerShopApi(payload: {
+  shop_name: string;
+  owner_name: string;
+  mobile_number: string;
+  password: string;
+  city: string;
+  state: string;
+  email?: string;
+  gstin?: string;
+}): Promise<ShopAuthResponse> {
+  return apiFetch<ShopAuthResponse>('/auth/register', {
     method: 'POST',
-    body: {
-      email,
-      role,
-      ...(storeId ? { store_id: storeId } : {}),
-      ...(fullName ? { full_name: fullName } : {}),
-    },
+    body: payload,
+  });
+}
+
+export async function loginShopApi(identifier: string, password: string): Promise<ShopAuthResponse> {
+  return apiFetch<ShopAuthResponse>('/auth/login', {
+    method: 'POST',
+    body: { identifier, password },
+  });
+}
+
+export async function logoutShopApi(token: string): Promise<void> {
+  await apiFetch('/auth/logout', { method: 'POST', token });
+}
+
+export async function forgotPasswordApi(identifier: string): Promise<{ status: string; message: string }> {
+  return apiFetch('/auth/forgot-password', {
+    method: 'POST',
+    body: { identifier },
+  });
+}
+
+export async function resetPasswordApi(
+  reset_token: string,
+  new_password: string
+): Promise<{ status: string; shop_code: string }> {
+  return apiFetch('/auth/reset-password', {
+    method: 'POST',
+    body: { reset_token, new_password },
   });
 }
 
@@ -567,4 +597,97 @@ export async function fetchAnalyticsReconciliation(
   if (params?.offset) qs.set('offset', String(params.offset));
   const query = qs.toString() ? `?${qs.toString()}` : '';
   return apiFetch(`/analytics/reconciliation${query}`, { token });
+}
+
+// 3D Digital Twin CAD Upload, Conversion & Comparison
+export async function uploadCadModelApi(
+    token: string,
+    file: File,
+    roleKind: CadRoleKind,
+    jobId?: string,
+    onProgress?: (pct: number) => void,
+    unitSystem: 'mm' | 'cm' | 'in' = 'mm'
+  ): Promise<CadModelRecord> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('role_kind', roleKind);
+    form.append('unit_system', unitSystem);
+    if (jobId) form.append('job_id', jobId);
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE_URL}/digital-twin/models/upload`);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && onProgress) {
+        onProgress(Math.round((evt.loaded / evt.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data as CadModelRecord);
+        } else {
+          reject(new ApiError(xhr.status, data.detail || `Upload failed (${xhr.status})`, data.error_code));
+        }
+      } catch {
+        reject(new ApiError(xhr.status, `Upload failed (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, 'Network error while uploading CAD file.'));
+    xhr.send(form);
+  });
+}
+
+export async function fetchCadModels(
+  token: string,
+  params?: { job_id?: string; role_kind?: CadRoleKind }
+): Promise<{ items: CadModelRecord[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.job_id) qs.set('job_id', params.job_id);
+  if (params?.role_kind) qs.set('role_kind', params.role_kind);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch(`/digital-twin/models${query}`, { token });
+}
+
+export async function fetchCadModel(token: string, modelId: string): Promise<CadModelRecord> {
+  return apiFetch(`/digital-twin/models/${encodeURIComponent(modelId)}`, { token });
+}
+
+export async function fetchAuthenticatedGlbUrl(token: string, path: string): Promise<string> {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to load 3D model (${res.status})`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function runDigitalTwinCompareApi(
+  token: string,
+  payload: {
+    cad_model_id: string;
+    as_made_model_id?: string | null;
+    job_id?: string | null;
+    tolerance_mm: number;
+    alloy_code?: string | null;
+    measured_mass_g?: number | null;
+  }
+): Promise<BackendDigitalTwinInspection> {
+  return apiFetch('/digital-twin/compare', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function fetchDigitalTwinInspections(
+  token: string,
+  jobId?: string
+): Promise<{ items: BackendDigitalTwinInspection[]; total: number }> {
+  const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+  return apiFetch(`/digital-twin/inspections${qs}`, { token });
 }
