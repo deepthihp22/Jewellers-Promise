@@ -625,6 +625,64 @@ CREATE TRIGGER IF NOT EXISTS trg_payments_no_update
 CREATE TRIGGER IF NOT EXISTS trg_payments_no_delete
   BEFORE DELETE ON payments
   BEGIN SELECT RAISE(ABORT, 'payments is append-only: DELETE prohibited'); END;
+
+CREATE TABLE IF NOT EXISTS shop_accounts (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  shop_code TEXT NOT NULL UNIQUE,
+  mobile_number TEXT NOT NULL UNIQUE,
+  password_salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'manager', 'staff', 'karigar', 'customer', 'auditor')),
+  reset_token_hash TEXT,
+  reset_expires_at TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_shop_accounts_store_id ON shop_accounts (store_id);
+
+CREATE TABLE IF NOT EXISTS cad_models (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  job_id TEXT REFERENCES karigar_job_cards(id) ON DELETE SET NULL,
+  role_kind TEXT NOT NULL CHECK (role_kind IN ('CAD_MASTER', 'AS_MADE')),
+  original_filename TEXT NOT NULL,
+  original_format TEXT NOT NULL,
+  original_path TEXT NOT NULL,
+  glb_path TEXT,
+  file_size_bytes INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED', 'PROCESSING', 'READY', 'FAILED')),
+  error_message TEXT,
+  metadata_json TEXT,
+  uploaded_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cad_models_store_job ON cad_models (store_id, job_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS digital_twin_inspections (
+  id TEXT PRIMARY KEY,
+  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  job_id TEXT REFERENCES karigar_job_cards(id) ON DELETE SET NULL,
+  cad_model_id TEXT NOT NULL REFERENCES cad_models(id) ON DELETE CASCADE,
+  as_made_model_id TEXT REFERENCES cad_models(id) ON DELETE SET NULL,
+  tolerance_mm TEXT NOT NULL,
+  deviation_json TEXT,
+  shape_lock_json TEXT NOT NULL,
+  volume_lock_json TEXT NOT NULL,
+  metal_lock_json TEXT NOT NULL,
+  overall_status TEXT NOT NULL CHECK (overall_status IN ('PASS', 'WARNING', 'FAIL', 'AWAITING_DATA', 'AWAITING_REFERENCE_MODEL', 'INVALID_MESH')),
+  heatmap_glb_path TEXT,
+  report_hash TEXT NOT NULL,
+  created_by TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dt_inspections_store_job ON digital_twin_inspections (store_id, job_id, created_at DESC);
 """
 
 
@@ -646,10 +704,44 @@ class SQLiteRepository(BaseRepository):
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
             self._ensure_phase2_columns(conn)
+            self._ensure_digital_twin_schema(conn)
             settings = get_settings()
             if settings.demo_mode:
                 self._seed_demo_data(conn)
                 self._seed_demo_pins(conn)
+
+    def _ensure_digital_twin_schema(self, conn: sqlite3.Connection) -> None:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='digital_twin_inspections'"
+        ).fetchone()
+        if row and row["sql"] and "INVALID_MESH" not in row["sql"]:
+            conn.executescript(
+                """
+                PRAGMA foreign_keys = OFF;
+                ALTER TABLE digital_twin_inspections RENAME TO _digital_twin_inspections_old;
+                CREATE TABLE digital_twin_inspections (
+                  id TEXT PRIMARY KEY,
+                  store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+                  job_id TEXT REFERENCES karigar_job_cards(id) ON DELETE SET NULL,
+                  cad_model_id TEXT NOT NULL REFERENCES cad_models(id) ON DELETE CASCADE,
+                  as_made_model_id TEXT REFERENCES cad_models(id) ON DELETE SET NULL,
+                  tolerance_mm TEXT NOT NULL,
+                  deviation_json TEXT,
+                  shape_lock_json TEXT NOT NULL,
+                  volume_lock_json TEXT NOT NULL,
+                  metal_lock_json TEXT NOT NULL,
+                  overall_status TEXT NOT NULL CHECK (overall_status IN ('PASS', 'WARNING', 'FAIL', 'AWAITING_DATA', 'AWAITING_REFERENCE_MODEL', 'INVALID_MESH')),
+                  heatmap_glb_path TEXT,
+                  report_hash TEXT NOT NULL,
+                  created_by TEXT,
+                  created_at TEXT NOT NULL
+                );
+                INSERT INTO digital_twin_inspections SELECT * FROM _digital_twin_inspections_old;
+                DROP TABLE _digital_twin_inspections_old;
+                CREATE INDEX IF NOT EXISTS idx_dt_inspections_store_job ON digital_twin_inspections (store_id, job_id, created_at DESC);
+                PRAGMA foreign_keys = ON;
+                """
+            )
 
     def _ensure_phase2_columns(self, conn: sqlite3.Connection) -> None:
         """Safely add Phase 2 columns to pre-existing SQLite databases."""
@@ -2221,3 +2313,196 @@ class SQLiteRepository(BaseRepository):
 
         self._run_atomic(_op)
         return self.get_invoice(store_id, invoice_id) or {}
+
+    # --- Shopkeeper Accounts & Auth ---
+    def create_shop_account_atomic(
+        self,
+        store: Dict[str, Any],
+        profile: Dict[str, Any],
+        member: Dict[str, Any],
+        account: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        def _op(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                """INSERT INTO stores (id, name, legal_name, gstin, bis_registration_no, city, state, address, phone, is_demo, created_at, updated_at)
+                   VALUES (:id, :name, :legal_name, :gstin, :bis_registration_no, :city, :state, :address, :phone, :is_demo, :created_at, :updated_at)""",
+                store,
+            )
+            conn.execute(
+                """INSERT INTO profiles (id, email, full_name, phone, preferred_language, created_at, updated_at)
+                   VALUES (:id, :email, :full_name, :phone, :preferred_language, :created_at, :updated_at)""",
+                profile,
+            )
+            conn.execute(
+                """INSERT INTO store_members (id, store_id, user_id, role, is_active, created_at, updated_at)
+                   VALUES (:id, :store_id, :user_id, :role, :is_active, :created_at, :updated_at)""",
+                member,
+            )
+            conn.execute(
+                """INSERT INTO shop_accounts (id, store_id, user_id, shop_code, mobile_number, password_salt, password_hash, role, reset_token_hash, reset_expires_at, is_active, created_at, updated_at)
+                   VALUES (:id, :store_id, :user_id, :shop_code, :mobile_number, :password_salt, :password_hash, :role, :reset_token_hash, :reset_expires_at, :is_active, :created_at, :updated_at)""",
+                account,
+            )
+
+        self._run_atomic(_op)
+        return self.get_shop_account_by_identifier(account["shop_code"]) or account
+
+    def get_shop_account_by_identifier(self, identifier: str) -> Optional[Dict[str, Any]]:
+        ident = identifier.strip()
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT sa.*, s.name AS store_name, s.city AS store_city, p.full_name, p.email
+                   FROM shop_accounts sa
+                   JOIN stores s ON s.id = sa.store_id
+                   JOIN profiles p ON p.id = sa.user_id
+                   WHERE (UPPER(sa.shop_code) = UPPER(?) OR sa.mobile_number = ?) AND sa.is_active = 1""",
+                (ident, ident),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def set_shop_reset_token(
+        self, account_id: str, reset_token_hash: str, expires_at: str
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE shop_accounts SET reset_token_hash = ?, reset_expires_at = ?, updated_at = ? WHERE id = ?",
+                (reset_token_hash, expires_at, now, account_id),
+            )
+            conn.commit()
+
+    def reset_shop_password(
+        self, reset_token_hash: str, password_salt: str, password_hash: str, now_iso: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM shop_accounts WHERE reset_token_hash = ? AND is_active = 1",
+                (reset_token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            rec = dict(row)
+            if not rec.get("reset_expires_at") or rec["reset_expires_at"] < now_iso:
+                return None
+            conn.execute(
+                """UPDATE shop_accounts
+                   SET password_salt = ?, password_hash = ?, reset_token_hash = NULL, reset_expires_at = NULL, updated_at = ?
+                   WHERE id = ?""",
+                (password_salt, password_hash, now_iso, rec["id"]),
+            )
+            conn.commit()
+            return self.get_shop_account_by_identifier(rec["shop_code"])
+
+    # --- 3D Digital Twin CAD Models & Inspections ---
+    @staticmethod
+    def _hydrate_cad_model(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        raw_meta = d.get("metadata_json")
+        d["metadata"] = json.loads(raw_meta) if raw_meta else None
+        return d
+
+    def create_cad_model(self, model: Dict[str, Any]) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO cad_models (
+                     id, store_id, job_id, role_kind, original_filename, original_format,
+                     original_path, glb_path, file_size_bytes, status, error_message,
+                     metadata_json, uploaded_by, created_at, updated_at
+                   ) VALUES (
+                     :id, :store_id, :job_id, :role_kind, :original_filename, :original_format,
+                     :original_path, :glb_path, :file_size_bytes, :status, :error_message,
+                     :metadata_json, :uploaded_by, :created_at, :updated_at
+                   )""",
+                model,
+            )
+            conn.commit()
+        return self.get_cad_model(model["store_id"], model["id"]) or model
+
+    def update_cad_model(
+        self, store_id: str, model_id: str, updates: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        allowed = {"glb_path", "status", "error_message", "metadata_json", "job_id", "updated_at"}
+        cols = [k for k in updates.keys() if k in allowed]
+        if not cols:
+            return self.get_cad_model(store_id, model_id)
+        set_clause = ", ".join(f"{c} = :{c}" for c in cols)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE cad_models SET {set_clause} WHERE store_id = :store_id AND id = :id",
+                {**{c: updates[c] for c in cols}, "store_id": store_id, "id": model_id},
+            )
+            conn.commit()
+        return self.get_cad_model(store_id, model_id)
+
+    def list_cad_models(
+        self, store_id: str, job_id: Optional[str] = None, role_kind: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM cad_models WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if job_id:
+            sql += " AND job_id = ?"
+            params.append(job_id)
+        if role_kind:
+            sql += " AND role_kind = ?"
+            params.append(role_kind)
+        sql += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._hydrate_cad_model(r) for r in rows]
+
+    def get_cad_model(self, store_id: str, model_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM cad_models WHERE store_id = ? AND id = ?",
+                (store_id, model_id),
+            ).fetchone()
+            return self._hydrate_cad_model(row) if row else None
+
+    @staticmethod
+    def _hydrate_inspection(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["deviation"] = json.loads(d["deviation_json"]) if d.get("deviation_json") else None
+        d["shape_lock"] = json.loads(d["shape_lock_json"])
+        d["volume_lock"] = json.loads(d["volume_lock_json"])
+        d["metal_lock"] = json.loads(d["metal_lock_json"])
+        return d
+
+    def create_digital_twin_inspection(self, inspection: Dict[str, Any]) -> Dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO digital_twin_inspections (
+                     id, store_id, job_id, cad_model_id, as_made_model_id, tolerance_mm,
+                     deviation_json, shape_lock_json, volume_lock_json, metal_lock_json,
+                     overall_status, heatmap_glb_path, report_hash, created_by, created_at
+                   ) VALUES (
+                     :id, :store_id, :job_id, :cad_model_id, :as_made_model_id, :tolerance_mm,
+                     :deviation_json, :shape_lock_json, :volume_lock_json, :metal_lock_json,
+                     :overall_status, :heatmap_glb_path, :report_hash, :created_by, :created_at
+                   )""",
+                inspection,
+            )
+            conn.commit()
+        return self.get_digital_twin_inspection(inspection["store_id"], inspection["id"]) or inspection
+
+    def list_digital_twin_inspections(
+        self, store_id: str, job_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM digital_twin_inspections WHERE store_id = ?"
+        params: List[Any] = [store_id]
+        if job_id:
+            sql += " AND job_id = ?"
+            params.append(job_id)
+        sql += " ORDER BY created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._hydrate_inspection(r) for r in rows]
+
+    def get_digital_twin_inspection(
+        self, store_id: str, inspection_id: str
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM digital_twin_inspections WHERE store_id = ? AND id = ?",
+                (store_id, inspection_id),
+            ).fetchone()
+            return self._hydrate_inspection(row) if row else None

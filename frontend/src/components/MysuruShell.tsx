@@ -1,9 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Award,
   BarChart3,
@@ -14,6 +13,7 @@ import {
   Hammer,
   KeyRound,
   Landmark,
+  LogOut,
   Menu,
   ReceiptIndianRupee,
   Repeat2,
@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import AssistantDrawer from '@/components/AssistantDrawer';
 import { Button } from '@/components/ui/button';
-import { fetchApiHealth } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { UserRole } from '@/lib/types';
 
@@ -49,18 +48,10 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/reports', label: 'Reports', icon: BarChart3, roles: ['owner', 'manager', 'auditor'] },
 ];
 
-const ROLES: { value: UserRole; label: string }[] = [
-  { value: 'owner', label: 'Owner' },
-  { value: 'manager', label: 'Manager' },
-  { value: 'staff', label: 'Counter Staff' },
-  { value: 'karigar', label: 'Karigar' },
-  { value: 'auditor', label: 'Auditor' },
-  { value: 'customer', label: 'Customer' },
-];
-
 export default function MysuruShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
-  const { role, principal, apiOnline, loginAsRole, setPin } = useAuth();
+  const router = useRouter();
+  const { role, principal, isAuthenticated, isAuthenticating, logout, setPin } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -68,17 +59,25 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
   const [pinFeedback, setPinFeedback] = useState<string | null>(null);
   const [pinSaving, setPinSaving] = useState(false);
 
-  const healthQuery = useQuery({
-    queryKey: ['api-health'],
-    queryFn: fetchApiHealth,
-    retry: 0,
-    refetchInterval: 45_000,
-  });
+  const isPublicVerify = pathname.startsWith('/verify') || pathname.startsWith('/login');
+  const isRootLanding = pathname === '/' && !isAuthenticated;
 
-  const apiConnected = apiOnline || (healthQuery.isSuccess && healthQuery.data?.status === 'ok');
+  useEffect(() => {
+    if (!isPublicVerify && pathname !== '/' && !isAuthenticating && !isAuthenticated) {
+      router.replace('/login');
+    }
+  }, [isAuthenticated, isAuthenticating, isPublicVerify, pathname, router]);
 
-  if (pathname.startsWith('/verify')) {
+  if (isPublicVerify || isRootLanding) {
     return <>{children}</>;
+  }
+
+  if (isAuthenticating || !isAuthenticated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#09090b] text-[#98938a]">
+        <span className="font-mono text-xs uppercase tracking-widest">Verifying shop session...</span>
+      </div>
+    );
   }
 
   const visibleNav = NAV_ITEMS.filter((item) => item.roles.includes(role));
@@ -93,7 +92,7 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
     setPinSaving(true);
     try {
       await setPin(pinInput.trim());
-      setPinFeedback('Confirmation PIN saved securely (PBKDF2-HMAC-SHA256).');
+      setPinFeedback('Confirmation PIN saved.');
       setPinInput('');
     } catch (err) {
       setPinFeedback(err instanceof Error ? err.message : 'Failed to save PIN.');
@@ -102,10 +101,14 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
     }
   };
 
+  const handleSignOut = async () => {
+    await logout();
+    router.replace('/login');
+  };
+
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between">
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {/* Minimal Brand Mark */}
         <Link
           href="/"
           onClick={() => setMobileOpen(false)}
@@ -122,7 +125,6 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
           </div>
         </Link>
 
-        {/* Role-Aware Navigation */}
         <nav className="space-y-1 px-3 py-4" aria-label="Primary Navigation">
           {visibleNav.map((item) => {
             const Icon = item.icon;
@@ -147,25 +149,16 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
         </nav>
       </div>
 
-      {/* Compact Footer Controls */}
       <div className="space-y-2.5 border-t border-white/[0.08] p-4">
-        {principal && (
-          <div className="truncate px-1 text-[11px] text-[#c7c2b9]">
-            {principal.full_name}
+        <div className="px-1">
+          <div className="truncate text-[12px] font-medium text-[#f5f3ee]">
+            {principal?.store_name || principal?.full_name}
           </div>
-        )}
-        <select
-          className="atelier-input py-1.5 text-[12px]"
-          value={role}
-          onChange={(e) => void loginAsRole(e.target.value as UserRole)}
-          aria-label="Select active role"
-        >
-          {ROLES.map((r) => (
-            <option key={r.value} value={r.value}>
-              Role: {r.label}
-            </option>
-          ))}
-        </select>
+          <div className="mono mt-0.5 flex items-center justify-between text-[10px] text-[#8f8a81]">
+            <span>{principal?.shop_code || role.toUpperCase()}</span>
+            <span className="uppercase">{role}</span>
+          </div>
+        </div>
 
         <div className="grid grid-cols-2 gap-1.5">
           <button
@@ -193,29 +186,23 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
           </button>
         </div>
 
-        <div className="flex items-center justify-between px-1 text-[10px] text-[#8f8a81]">
-          <span className="flex items-center gap-2">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                apiConnected ? 'bg-[#39b57c]' : 'bg-[#d4af37]'
-              }`}
-            />
-            <span className="mono">{apiConnected ? 'API ONLINE' : 'PREVIEW MODE'}</span>
-          </span>
-          {principal && <span className="mono text-[9px] text-[#7f7a72]">{principal.store_id.slice(0, 8)}</span>}
-        </div>
+        <button
+          type="button"
+          onClick={() => void handleSignOut()}
+          className="btn-atelier-outline w-full justify-center py-1.5 text-[11px] text-[#f4a5b4]"
+        >
+          <LogOut size={12} /> Sign Out
+        </button>
       </div>
     </div>
   );
 
   return (
     <div className="min-h-screen bg-[#09090b] text-[#f5f3ee]">
-      {/* Desktop Sidebar */}
       <aside className="atelier-sidebar no-print fixed inset-y-0 left-0 z-30 w-[248px] border-r border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-xl">
         {sidebarContent}
       </aside>
 
-      {/* Mobile Header */}
       <header className="no-print sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.08] bg-[#0c0c0f]/90 px-4 py-3 backdrop-blur-lg lg:hidden">
         <Link href="/" className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#d4af37]/40 bg-[#d4af37]/10 text-[#e7cc78]">
@@ -245,7 +232,6 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
         </div>
       </header>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
         <div
           className="no-print fixed inset-0 z-40 bg-black/70 backdrop-blur-sm lg:hidden"
@@ -260,12 +246,10 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
         </div>
       )}
 
-      {/* Main Canvas */}
       <main className="atelier-main lg:ml-[248px]">
         <div className="mx-auto max-w-[1320px] px-5 py-7 sm:px-8 lg:px-10 lg:py-9">{children}</div>
       </main>
 
-      {/* PIN Setup Modal */}
       {pinModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
@@ -293,7 +277,6 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
             </div>
             <p className="text-[12px] text-[#98938a]">
               Used by <b className="text-[#f5f3ee]">{principal?.full_name || role}</b> to sign Karigar job handovers.
-              Stored server-side as a salted PBKDF2-HMAC-SHA256 hash.
             </p>
             <input
               type="password"
@@ -323,11 +306,7 @@ export default function MysuruShell({ children }: { children: React.ReactNode })
         </div>
       )}
 
-      <AssistantDrawer
-        apiConnected={apiConnected}
-        open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
-      />
+      <AssistantDrawer open={assistantOpen} onClose={() => setAssistantOpen(false)} />
     </div>
   );
 }

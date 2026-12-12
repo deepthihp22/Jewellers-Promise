@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
 import { fetchDashboardSummary, fetchGoldRates, fetchInventory, fetchJobs, fetchLedgerRecords } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import PublicLandingPage from '@/components/PublicLandingPage';
 import { formatGrams, formatINR } from '@/lib/utils';
 
 const MysuruPalaceHero3D = dynamic(() => import('@/components/three/MysuruPalaceHero3D'), {
@@ -22,9 +23,9 @@ const MysuruPalaceHero3D = dynamic(() => import('@/components/three/MysuruPalace
 });
 
 export default function RoyalCommandCentrePage() {
-  const { token, role, apiOnline } = useAuth();
-  const canReadStoreDashboard = ['owner', 'manager', 'staff', 'auditor'].includes(role);
-  const canReadJobs = ['owner', 'manager', 'staff', 'karigar', 'auditor'].includes(role);
+  const { token, role, isAuthenticated } = useAuth();
+  const canReadStoreDashboard = Boolean(isAuthenticated && ['owner', 'manager', 'staff', 'auditor'].includes(role));
+  const canReadJobs = Boolean(isAuthenticated && ['owner', 'manager', 'staff', 'karigar', 'auditor'].includes(role));
 
   const summaryQuery = useQuery({
     queryKey: ['dashboard-summary', token, role],
@@ -84,6 +85,10 @@ export default function RoyalCommandCentrePage() {
   const transactionCount = summary?.transaction_count ?? 0;
   const chartSeries = summary?.monthly_trend?.length ? summary.monthly_trend : [];
   const ledgerEntries = ledgerQuery.data?.items || [];
+
+  if (!isAuthenticated) {
+    return <PublicLandingPage />;
+  }
 
   return (
     <motion.div
@@ -151,11 +156,7 @@ export default function RoyalCommandCentrePage() {
               </span>
             </div>
             <span className="mono ml-auto text-[10px] text-[#7f7a72]">
-              {ratesQuery.isLoading
-                ? 'LOADING RATES...'
-                : ratesQuery.data?.is_demo
-                  ? 'DEMO RATE FEED'
-                  : rate24?.status || (apiOnline ? 'LIVE RATES' : 'OFFLINE')}
+              {ratesQuery.isLoading ? 'LOADING RATES...' : 'STORE RATE BENCHMARK'}
             </span>
           </div>
         </div>
@@ -213,7 +214,7 @@ export default function RoyalCommandCentrePage() {
               {jobsQuery.isLoading ? (
                 <div className="p-6 text-[12px] text-[#98938a]">Loading persisted job cards...</div>
               ) : outstandingJobs.length === 0 ? (
-                <div className="p-6 text-[12px] text-[#98938a]">No outstanding karigar job cards found.</div>
+                <div className="p-6 text-[12px] text-[#98938a]">No jewellery jobs available yet.</div>
               ) : (
                 <table className="w-full min-w-[520px] text-left">
                   <thead className="bg-white/[0.02] text-[10px] uppercase tracking-wider text-[#8f8a81]">
@@ -258,7 +259,7 @@ export default function RoyalCommandCentrePage() {
           <div className="atelier-surface p-6">
             <div className="hairline-b flex items-center justify-between pb-4">
               <div className="font-editorial text-[21px] font-medium text-[#f5f3ee]">Atelier Activity</div>
-              <Pill tone="neutral">{summary?.demo_data_present ? 'DEMO + LIVE' : 'LIVE DB'}</Pill>
+              <Pill tone="neutral">MONTHLY SUMMARY</Pill>
             </div>
             <div className="mt-5 h-[210px]">
               {chartSeries.length === 0 ? (

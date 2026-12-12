@@ -49,8 +49,8 @@ export default function GoldExchangeStudioPage() {
   const { token, role } = useAuth();
   const queryClient = useQueryClient();
 
-  const [customerName, setCustomerName] = useState('Anita R.');
-  const [itemDescription, setItemDescription] = useState('Old 22K Gold Rope Chain');
+  const [customerName, setCustomerName] = useState('');
+  const [itemDescription, setItemDescription] = useState('');
   const [grossWeight, setGrossWeight] = useState('10.400');
   const [weightUnit, setWeightUnit] = useState<WeightUnit>('g');
   const [stoneWeight, setStoneWeight] = useState('0.400');
@@ -59,7 +59,7 @@ export default function GoldExchangeStudioPage() {
   const [purityFormat, setPurityFormat] = useState<PurityFormat>('FRACTION');
   const [hallmarkClaim, setHallmarkClaim] = useState<'24K' | '22K' | '18K' | '14K' | '9K'>('22K');
   const [ratePerGram, setRatePerGram] = useState('7850');
-  const [rateStatus, setRateStatus] = useState<'LIVE' | 'CACHED' | 'MANUAL' | 'DEMO'>('DEMO');
+  const [rateStatus, setRateStatus] = useState<'LIVE' | 'CACHED' | 'MANUAL' | 'DEMO'>('MANUAL');
   const [otherCharges, setOtherCharges] = useState('0.00');
   const [pairNewJewellery, setPairNewJewellery] = useState(false);
   const [newDesc, setNewDesc] = useState('New 22K Temple Bangle');
@@ -739,7 +739,7 @@ export default function GoldExchangeStudioPage() {
             <div className="p-6 text-[12px] text-[#98938a]">Loading persisted transactions...</div>
           ) : (txListQuery.data?.items || []).length === 0 ? (
             <div className="p-6 text-[12px] text-[#98938a]">
-              No finalized exchange transactions recorded yet.
+              No transactions recorded.
             </div>
           ) : (
             <table className="w-full min-w-[620px] text-left text-[12px]">

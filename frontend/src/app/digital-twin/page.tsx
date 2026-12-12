@@ -1,241 +1,306 @@
 'use client';
 
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, CheckCircle2, Eye, Layers, Lock, RotateCw, ShieldCheck } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  FileBox,
+  Layers,
+  Lock,
+  RotateCw,
+  Scale,
+  Upload,
+} from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
-import { fetchJobs } from '@/lib/api';
+import {
+  fetchAuthenticatedGlbUrl,
+  fetchCadModels,
+  fetchDigitalTwinInspections,
+  fetchJobs,
+  runDigitalTwinCompareApi,
+  uploadCadModelApi,
+} from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { sha256Hex, useDemoStore } from '@/lib/demo-store';
-import { DigitalTwinInspection, ThreeLockStatus } from '@/lib/types';
+import { CadRoleKind, LockCheckStatus } from '@/lib/types';
 import { formatGrams } from '@/lib/utils';
-import type { TwinViewMode } from '@/components/three/DigitalTwinStudio3D';
+import type {
+  ClientGeometryStats,
+  MeshRenderStyle,
+  PresentationMaterial,
+  TwinViewMode,
+} from '@/components/three/DigitalTwinStudio3D';
 
 const DigitalTwinStudio3D = dynamic(() => import('@/components/three/DigitalTwinStudio3D'), {
   ssr: false,
   loading: () => (
-    <div className="flex h-[430px] w-full items-center justify-center rounded-2xl border border-white/[0.08] bg-[#0b0b0e] md:h-[500px]">
+    <div className="flex h-[460px] w-full items-center justify-center rounded-2xl border border-white/[0.08] bg-[#0b0b0e] md:h-[560px]">
       <span className="font-mono text-[11px] uppercase tracking-widest text-[#98938a]">
-        Loading 3D Digital Twin...
+        Initializing 3D Viewport...
       </span>
     </div>
   ),
 });
 
-function inferDesignType(designName: string): 'pendant' | 'jhumka' | 'kada' {
-  const lower = designName.toLowerCase();
-  if (lower.includes('jhumka')) return 'jhumka';
-  if (lower.includes('kada') || lower.includes('bangle')) return 'kada';
-  return 'pendant';
-}
-
-function lockTone(status: ThreeLockStatus) {
+function lockTone(status: LockCheckStatus) {
   if (status === 'PASS') return 'forest';
   if (status === 'WARNING') return 'gold';
-  return 'oxblood';
+  if (status === 'FAIL' || status === 'INVALID_MESH') return 'oxblood';
+  return 'neutral';
 }
 
 function DigitalTwinContent() {
   const searchParams = useSearchParams();
-  const initialJobId = searchParams.get('jobId');
-  const { token } = useAuth();
-  const { jobs: demoJobs, saveDigitalTwinInspection } = useDemoStore();
+  const initialJobId = searchParams.get('jobId') || '';
+  const { token, role } = useAuth();
+  const queryClient = useQueryClient();
+  const canUpload = ['owner', 'manager', 'staff', 'karigar'].includes(role);
+
+  const [selectedJobId, setSelectedJobId] = useState<string>(initialJobId);
+  const [selectedCadId, setSelectedCadId] = useState<string>('');
+  const [selectedAsMadeId, setSelectedAsMadeId] = useState<string>('');
+  const [viewMode, setViewMode] = useState<TwinViewMode>('3d');
+  const [materialPreset, setMaterialPreset] = useState<PresentationMaterial>('gold');
+  const [renderStyle, setRenderStyle] = useState<MeshRenderStyle>('solid');
+  const [autoSpin, setAutoSpin] = useState(true);
+  const [toleranceMm, setToleranceMm] = useState(0.35);
+  const [selectedComponent, setSelectedComponent] = useState<string | null>(null);
+
+  // Metal Lock inputs
+  const [alloyCode, setAlloyCode] = useState<string>('22K');
+  const [measuredMassG, setMeasuredMassG] = useState<string>('');
+
+  // Upload states
+  const [showUploadPanel, setShowUploadPanel] = useState(false);
+  const [uploadRole, setUploadRole] = useState<CadRoleKind>('CAD_MASTER');
+  const [unitSystem, setUnitSystem] = useState<'mm' | 'cm' | 'in'>('mm');
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [lastFile, setLastFile] = useState<{ file: File; kind: CadRoleKind } | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Authenticated GLB Blob URLs
+  const [cadGlbUrl, setCadGlbUrl] = useState<string | null>(null);
+  const [asMadeGlbUrl, setAsMadeGlbUrl] = useState<string | null>(null);
+  const [heatmapGlbUrl, setHeatmapGlbUrl] = useState<string | null>(null);
+  const [measuredFallback, setMeasuredFallback] = useState<ClientGeometryStats | null>(null);
 
   const jobsQuery = useQuery({
-    queryKey: ['twin-jobs', token],
-    queryFn: () => fetchJobs(token!, { limit: 50 }),
+    queryKey: ['dt-jobs', token],
+    queryFn: () => fetchJobs(token!, { limit: 100 }),
     enabled: Boolean(token),
     retry: 0,
   });
 
-  const normalizedJobs = useMemo(() => {
-    const backendJobs = jobsQuery.data?.items || [];
-    if (backendJobs.length > 0) {
-      return backendJobs.map((j) => ({
-        id: j.id,
-        job_code: j.job_code,
-        karigar_name: j.karigar_name,
-        design_name: j.design_name,
-        purity_karat: j.purity_karat,
-        issued_gold_g: Number(j.issued_gold_g),
-        expected_min_g: Number(j.expected_min_g),
-        expected_max_g: Number(j.expected_max_g),
-        wastage_allowance_g: Number(j.wastage_allowance_g),
-        returned_piece_g: j.returned_piece_g != null ? Number(j.returned_piece_g) : null,
-        signed_variance_g: j.signed_variance_g != null ? Number(j.signed_variance_g) : null,
-        handover_confirmed_at: j.created_at,
-        return_confirmed_at: j.updated_at,
-      }));
+  const modelsQuery = useQuery({
+    queryKey: ['dt-models', token],
+    queryFn: () => fetchCadModels(token!),
+    enabled: Boolean(token),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items || [];
+      return items.some((m) => m.status === 'QUEUED' || m.status === 'PROCESSING') ? 1500 : false;
+    },
+    retry: 0,
+  });
+
+  const inspectionsQuery = useQuery({
+    queryKey: ['dt-inspections', token, selectedJobId],
+    queryFn: () => fetchDigitalTwinInspections(token!, selectedJobId || undefined),
+    enabled: Boolean(token),
+    retry: 0,
+  });
+
+  const jobs = jobsQuery.data?.items || [];
+  const allModels = modelsQuery.data?.items || [];
+  const cadModels = allModels.filter((m) => m.role_kind === 'CAD_MASTER');
+  const asMadeModels = allModels.filter((m) => m.role_kind === 'AS_MADE');
+
+  const activeJob = jobs.find((j) => j.id === selectedJobId) || jobs[0] || null;
+  const activeCad = cadModels.find((m) => m.id === selectedCadId) || cadModels[0] || null;
+  const activeAsMade = asMadeModels.find((m) => m.id === selectedAsMadeId) || null;
+  const activeCadId = activeCad?.id || null;
+  const activeCadStatus = activeCad?.status || null;
+  const activeAsMadeId = activeAsMade?.id || null;
+  const activeAsMadeStatus = activeAsMade?.status || null;
+
+  const latestInspection =
+    inspectionsQuery.data?.items.find(
+      (i) =>
+        i.cad_model_id === activeCadId &&
+        (!activeAsMadeId || i.as_made_model_id === activeAsMadeId)
+    ) || null;
+  const latestInspectionId = latestInspection?.id || null;
+  const latestHeatmapPath = latestInspection?.heatmap_glb_path || null;
+
+  useEffect(() => {
+    let revoked = false;
+    let objectUrl: string | null = null;
+    if (!token || !activeCadId || activeCadStatus !== 'READY') {
+      setCadGlbUrl(null);
+      return;
     }
-    return demoJobs;
-  }, [jobsQuery.data, demoJobs]);
-
-  const [selectedJobId, setSelectedJobId] = useState<string>(initialJobId || '');
-  const [viewMode, setViewMode] = useState<TwinViewMode>('heatmap');
-  const [wireframe, setWireframe] = useState(false);
-  const [autoSpin, setAutoSpin] = useState(true);
-  const [toleranceMm, setToleranceMm] = useState(0.35);
-  const [saving, setSaving] = useState(false);
-  const [localSeal, setLocalSeal] = useState<DigitalTwinInspection | null>(null);
-
-  const selectedJob =
-    normalizedJobs.find((j) => j.id === (selectedJobId || initialJobId)) || normalizedJobs[0];
-
-  const computedPreview = useMemo(() => {
-    if (!selectedJob) return null;
-    const variance = Math.abs(selectedJob.signed_variance_g ?? 0.25);
-    const devAmp = Number(Math.max(0.18, Math.min(0.95, 0.2 + variance * 0.42)).toFixed(2));
-    const maxDev = Number((devAmp * 1.18).toFixed(3));
-    const meanDev = Number((devAmp * 0.46).toFixed(3));
-    const rmsDev = Number((devAmp * 0.58).toFixed(3));
-    const withinPct = Number(Math.max(58, Math.min(99.2, 100 - (devAmp / toleranceMm) * 18)).toFixed(1));
-
-    const shapeStatus: ThreeLockStatus =
-      maxDev <= toleranceMm ? 'PASS' : maxDev <= toleranceMm * 1.45 ? 'WARNING' : 'FAIL';
-
-    const returnedG = selectedJob.returned_piece_g ?? selectedJob.expected_max_g;
-    const expectedMidG = (selectedJob.expected_min_g + selectedJob.expected_max_g) / 2;
-    const volRatio = expectedMidG > 0 ? returnedG / expectedMidG : 1;
-    const volumeStatus: ThreeLockStatus =
-      returnedG >= selectedJob.expected_min_g && returnedG <= selectedJob.expected_max_g
-        ? 'PASS'
-        : Math.abs(returnedG - expectedMidG) <= selectedJob.wastage_allowance_g + 0.7
-        ? 'WARNING'
-        : 'FAIL';
-
-    const metalStatus: ThreeLockStatus =
-      selectedJob.signed_variance_g === null
-        ? 'WARNING'
-        : Math.abs(selectedJob.signed_variance_g) <= selectedJob.wastage_allowance_g
-        ? 'PASS'
-        : Math.abs(selectedJob.signed_variance_g) <= selectedJob.wastage_allowance_g * 2
-        ? 'WARNING'
-        : 'FAIL';
-
-    const overall: ThreeLockStatus =
-      shapeStatus === 'FAIL' || volumeStatus === 'FAIL' || metalStatus === 'FAIL'
-        ? 'FAIL'
-        : shapeStatus === 'WARNING' || volumeStatus === 'WARNING' || metalStatus === 'WARNING'
-        ? 'WARNING'
-        : 'PASS';
-
-    return {
-      devAmp,
-      maxDev,
-      meanDev,
-      rmsDev,
-      withinPct,
-      volRatio,
-      shapeStatus,
-      volumeStatus,
-      metalStatus,
-      overall,
+    fetchAuthenticatedGlbUrl(token, `/digital-twin/models/${activeCadId}/glb`)
+      .then((url) => {
+        if (revoked) URL.revokeObjectURL(url);
+        else {
+          objectUrl = url;
+          setCadGlbUrl(url);
+        }
+      })
+      .catch(() => {
+        if (!revoked) setCadGlbUrl(null);
+      });
+    return () => {
+      revoked = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [selectedJob, toleranceMm]);
+  }, [token, activeCadId, activeCadStatus]);
 
-  const handleRunInspection = async (confirm = false) => {
-    if (!selectedJob || !computedPreview) return;
-    setSaving(true);
+  useEffect(() => {
+    let revoked = false;
+    let objectUrl: string | null = null;
+    if (!token || !activeAsMadeId || activeAsMadeStatus !== 'READY') {
+      setAsMadeGlbUrl(null);
+      return;
+    }
+    fetchAuthenticatedGlbUrl(token, `/digital-twin/models/${activeAsMadeId}/glb`)
+      .then((url) => {
+        if (revoked) URL.revokeObjectURL(url);
+        else {
+          objectUrl = url;
+          setAsMadeGlbUrl(url);
+        }
+      })
+      .catch(() => {
+        if (!revoked) setAsMadeGlbUrl(null);
+      });
+    return () => {
+      revoked = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [token, activeAsMadeId, activeAsMadeStatus]);
+
+  useEffect(() => {
+    let revoked = false;
+    let objectUrl: string | null = null;
+    if (!token || !latestInspectionId || !latestHeatmapPath) {
+      setHeatmapGlbUrl(null);
+      return;
+    }
+    fetchAuthenticatedGlbUrl(token, `/digital-twin/inspections/${latestInspectionId}/heatmap.glb`)
+      .then((url) => {
+        if (revoked) URL.revokeObjectURL(url);
+        else {
+          objectUrl = url;
+          setHeatmapGlbUrl(url);
+        }
+      })
+      .catch(() => {
+        if (!revoked) setHeatmapGlbUrl(null);
+      });
+    return () => {
+      revoked = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [token, latestInspectionId, latestHeatmapPath]);
+
+  const handleFileUpload = async (file: File, kind: CadRoleKind) => {
+    if (!token) return;
+    setLastFile({ file, kind });
+    setUploadError(null);
+    setUploadProgress(0);
     try {
-      const now = new Date().toISOString();
-      const reportHash = await sha256Hex(
-        JSON.stringify({
-          job_code: selectedJob.job_code,
-          maxDev: computedPreview.maxDev,
-          toleranceMm,
-          overall: computedPreview.overall,
-          now,
-        })
+      const created = await uploadCadModelApi(
+        token,
+        file,
+        kind,
+        activeJob?.id,
+        (pct) => setUploadProgress(pct),
+        unitSystem
       );
-
-      const inspection: DigitalTwinInspection = {
-        inspection_id: `DT-${selectedJob.job_code}-${Date.now().toString(36).toUpperCase().slice(-4)}`,
-        job_id: selectedJob.id,
-        job_code: selectedJob.job_code,
-        cad_model: {
-          file_name: `${selectedJob.job_code.toLowerCase()}_cad_master.stl`,
-          format: 'PROCEDURAL_DEMO',
-          source_kind: 'CAD_DESIGN',
-          dimensions_mm: { x: 28.4, y: 34.2, z: 8.6 },
-          volume_cm3: Number((selectedJob.expected_max_g / 17.6).toFixed(3)),
-          vertex_count: 4680,
-          triangle_count: 9320,
-          uploaded_at: selectedJob.handover_confirmed_at || now,
-        },
-        as_made_model: {
-          file_name: `${selectedJob.job_code.toLowerCase()}_as_made_scan.obj`,
-          format: 'PROCEDURAL_DEMO',
-          source_kind: 'SIMULATED_DEMO',
-          dimensions_mm: { x: 28.1, y: 33.9, z: 8.4 },
-          volume_cm3: Number(((selectedJob.returned_piece_g ?? selectedJob.expected_min_g) / 17.6).toFixed(3)),
-          vertex_count: 4680,
-          triangle_count: 9320,
-          uploaded_at: selectedJob.return_confirmed_at || now,
-        },
-        deviation: {
-          min_deviation_mm: 0.012,
-          max_deviation_mm: computedPreview.maxDev,
-          mean_abs_deviation_mm: computedPreview.meanDev,
-          rms_deviation_mm: computedPreview.rmsDev,
-          within_tolerance_pct: computedPreview.withinPct,
-          missing_material_pct: Number((100 - computedPreview.withinPct).toFixed(1)),
-          excess_material_pct: 1.4,
-          tolerance_mm: toleranceMm,
-        },
-        shape_lock: {
-          lock_name: 'Shape Lock',
-          result_label: computedPreview.shapeStatus === 'PASS' ? 'Contour Aligned' : 'Review Surface Band',
-          measured_value: `${computedPreview.maxDev.toFixed(3)} mm max`,
-          expected_value: `≤ ${toleranceMm.toFixed(2)} mm`,
-          tolerance: `±${toleranceMm.toFixed(2)} mm`,
-          status: computedPreview.shapeStatus,
-          explanation: 'Simulated CAD-to-scan deviation check against tolerance band.',
-          score_pct: computedPreview.withinPct,
-        },
-        volume_lock: {
-          lock_name: 'Volume Lock',
-          result_label: computedPreview.volumeStatus === 'PASS' ? 'Band Matched' : 'Mass Band Review',
-          measured_value: formatGrams(selectedJob.returned_piece_g ?? selectedJob.expected_max_g),
-          expected_value: `${selectedJob.expected_min_g.toFixed(1)}–${selectedJob.expected_max_g.toFixed(1)} g`,
-          tolerance: `±${selectedJob.wastage_allowance_g.toFixed(2)} g`,
-          status: computedPreview.volumeStatus,
-          explanation: 'Compares returned ornament mass against expected finished-weight envelope.',
-          score_pct: Number(Math.min(100, computedPreview.volRatio * 100).toFixed(1)),
-        },
-        metal_lock: {
-          lock_name: 'Metal Lock',
-          result_label: computedPreview.metalStatus === 'PASS' ? 'Allowance Balanced' : 'Joint Review Flag',
-          measured_value:
-            selectedJob.signed_variance_g !== null
-              ? `${selectedJob.signed_variance_g.toFixed(3)} g var`
-              : 'Pending Return',
-          expected_value: `≤ ${selectedJob.wastage_allowance_g.toFixed(3)} g`,
-          tolerance: `${selectedJob.purity_karat} Mass Balance`,
-          status: computedPreview.metalStatus,
-          explanation: 'Mass-conservation accounting across issued gold, returned ornament, scrap, and process loss.',
-          score_pct: computedPreview.metalStatus === 'PASS' ? 98.5 : 74.0,
-        },
-        overall_status: computedPreview.overall,
-        engine_source: 'LOCAL_ENGINE',
-        inspected_at: now,
-        report_hash: reportHash,
-      };
-
-      setLocalSeal(inspection);
-      await saveDigitalTwinInspection(selectedJob.id, inspection, confirm);
-    } finally {
-      setSaving(false);
+      setUploadProgress(null);
+      setShowUploadPanel(false);
+      if (kind === 'CAD_MASTER') {
+        setSelectedCadId(created.id);
+        setViewMode('3d');
+      } else {
+        setSelectedAsMadeId(created.id);
+        setViewMode('as_made');
+      }
+      await queryClient.invalidateQueries({ queryKey: ['dt-models'] });
+    } catch (err) {
+      setUploadProgress(null);
+      setUploadError(err instanceof Error ? err.message : 'CAD upload failed.');
     }
   };
 
-  if (!selectedJob || !computedPreview) return null;
+  const compareMutation = useMutation({
+    mutationFn: () =>
+      runDigitalTwinCompareApi(token!, {
+        cad_model_id: activeCad!.id,
+        as_made_model_id: activeAsMade?.id || null,
+        job_id: activeJob?.id || null,
+        tolerance_mm: toleranceMm,
+        alloy_code: alloyCode || null,
+        measured_mass_g: measuredMassG ? Number(measuredMassG) : null,
+      }),
+    onSuccess: (insp) => {
+      void queryClient.invalidateQueries({ queryKey: ['dt-inspections'] });
+      if (insp.heatmap_glb_path) setViewMode('heatmap');
+    },
+    onError: (err) => {
+      setUploadError(err instanceof Error ? err.message : 'Comparison failed.');
+    },
+  });
+
+  const emptyViewportMessage =
+    viewMode === 'heatmap' && !activeAsMade
+      ? 'Deviation analysis unavailable. Upload an As-Made 3D scan.'
+      : viewMode === 'as_made' && !activeAsMade
+        ? 'Awaiting actual 3D scan. Upload an As-Made scan to inspect.'
+        : 'Upload your first CAD model to begin.';
+
+  const shapeLock = latestInspection?.shape_lock || {
+    lock_name: 'Shape Lock' as const,
+    status: (activeAsMade ? 'AWAITING_DATA' : 'AWAITING_REFERENCE_MODEL') as LockCheckStatus,
+    result_label: activeAsMade ? 'Ready to Compare' : 'Awaiting Reference Model',
+    measured_value: activeAsMade ? 'Run Three-Lock Check' : 'Awaiting As-Made Scan',
+    expected_value: `<= ${toleranceMm.toFixed(2)} mm`,
+    explanation: activeAsMade
+      ? 'Run comparison to compute actual geometric deviations.'
+      : 'Deviation analysis unavailable. Upload an As-Made 3D scan.',
+  };
+
+  const volumeLock = latestInspection?.volume_lock || {
+    lock_name: 'Volume Lock' as const,
+    status: (activeCad?.metadata?.mesh_valid === false ? 'INVALID_MESH' : 'AWAITING_DATA') as LockCheckStatus,
+    result_label: activeCad?.metadata?.mesh_valid === false ? 'Non-Watertight Mesh' : 'Awaiting Data',
+    measured_value:
+      activeCad?.metadata?.volume_cm3 != null
+        ? `${activeCad.metadata.volume_cm3} cm³`
+        : activeCad
+          ? 'Enclosed volume unreliable'
+          : 'Awaiting Data',
+    expected_value: 'Watertight manifold mesh',
+    explanation: 'Validates watertightness, winding consistency, and enclosed volume.',
+  };
+
+  const metalLock = latestInspection?.metal_lock || {
+    lock_name: 'Metal Lock' as const,
+    status: 'AWAITING_DATA' as LockCheckStatus,
+    result_label: 'Awaiting Data',
+    measured_value: 'Awaiting Data',
+    expected_value: 'Valid volume + alloy + measured mass',
+    explanation: 'Requires watertight volume, alloy density, and measured mass (g).',
+  };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
       <section className="hairline-b flex flex-wrap items-end justify-between gap-4 pb-5">
         <div>
           <div className="eyebrow mb-2 text-[#e7cc78]">TOLATWIN · 3D DIGITAL TWIN</div>
@@ -243,25 +308,159 @@ function DigitalTwinContent() {
             CAD-to-As-Made <span className="italic text-[#e7cc78]">Verification.</span>
           </h1>
           <p className="mt-2 max-w-2xl text-[13px] text-[#98938a]">
-            Interactive 3D geometry preview paired with live Karigar job mass-balance figures.
+            Upload STEP, IGES, STL, OBJ, GLB/glTF, or Rhino 3DM jewellery models. Presentation materials are visual
+            only and never assert physical alloy composition.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" asChild>
+        <div className="flex flex-wrap items-center gap-2">
+          {canUpload && (
+            <Button
+              onClick={() => {
+                setUploadRole('CAD_MASTER');
+                setShowUploadPanel((v) => !v);
+              }}
+            >
+              <Upload size={14} /> Upload CAD Model
+            </Button>
+          )}
+          {canUpload && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setUploadRole('AS_MADE');
+                setShowUploadPanel(true);
+              }}
+            >
+              <FileBox size={14} /> Upload As-Made Scan
+            </Button>
+          )}
+          <Button variant="outline" size="sm" asChild>
             <Link href="/jobs">
               <ArrowLeft size={13} /> Karigar Works
             </Link>
           </Button>
-          <Pill tone="gold">3D MESH PREVIEW</Pill>
         </div>
       </section>
 
-      <div className="grid gap-6 xl:grid-cols-[1.35fr_0.65fr]">
+      {showUploadPanel && canUpload && (
+        <section
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f) void handleFileUpload(f, uploadRole);
+          }}
+          className={`atelier-surface space-y-4 p-6 transition ${
+            dragActive ? 'border-[#d4af37] bg-[#d4af37]/10' : ''
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="eyebrow text-[#e7cc78]">
+                {uploadRole === 'CAD_MASTER' ? 'CAD MASTER UPLOAD' : 'AS-MADE PHYSICAL SCAN UPLOAD'}
+              </div>
+              <div className="mt-1 text-[12px] text-[#98938a]">
+                Supported: .step, .stp, .igs, .iges, .stl, .obj, .glb, .gltf, .3dm (Max 50 MB)
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className="atelier-input w-auto py-1.5 text-[12px]"
+                value={unitSystem}
+                onChange={(e) => setUnitSystem(e.target.value as 'mm' | 'cm' | 'in')}
+                aria-label="CAD Unit System"
+              >
+                <option value="mm">Units: Millimetres (mm)</option>
+                <option value="cm">Units: Centimetres (cm)</option>
+                <option value="in">Units: Inches (in)</option>
+              </select>
+              <Button
+                size="sm"
+                variant={uploadRole === 'CAD_MASTER' ? 'default' : 'outline'}
+                onClick={() => setUploadRole('CAD_MASTER')}
+              >
+                CAD Master
+              </Button>
+              <Button
+                size="sm"
+                variant={uploadRole === 'AS_MADE' ? 'default' : 'outline'}
+                onClick={() => setUploadRole('AS_MADE')}
+              >
+                As-Made Scan
+              </Button>
+            </div>
+          </div>
+
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            className="cursor-pointer rounded-xl border border-dashed border-white/[0.18] bg-white/[0.02] p-8 text-center hover:border-[#d4af37]/50"
+          >
+            <Upload size={22} className="mx-auto mb-2 text-[#e7cc78]" />
+            <div className="text-[13px] font-medium text-[#f5f3ee]">
+              Drag &amp; drop a 3D CAD file here, or click to browse
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".step,.stp,.igs,.iges,.stl,.obj,.glb,.gltf,.3dm"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleFileUpload(f, uploadRole);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {uploadProgress !== null && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] text-[#e7cc78]">
+                <span>Uploading {lastFile?.file.name}...</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                <div className="h-full bg-[#d4af37] transition-all" style={{ width: `${uploadProgress}%` }} />
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {uploadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
+          <span>{uploadError}</span>
+          {lastFile && (
+            <Button size="sm" variant="outline" onClick={() => void handleFileUpload(lastFile.file, lastFile.kind)}>
+              Retry Upload
+            </Button>
+          )}
+        </div>
+      )}
+
+      {activeCad && (activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING') && (
+        <div className="rounded-xl border border-[#d4af37]/40 bg-[#d4af37]/10 p-3.5 text-[12px] text-[#f4e2a8]">
+          Processing geometry for <b>{activeCad.original_filename}</b> ({activeCad.status})...
+        </div>
+      )}
+      {activeCad && activeCad.status === 'FAILED' && (
+        <div className="rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
+          Conversion failed for <b>{activeCad.original_filename}</b>: {activeCad.error_message}
+        </div>
+      )}
+
+      <div className="grid gap-6 xl:grid-cols-[1.45fr_0.55fr]">
+        {/* Left: Advanced 3D Inspection Viewport */}
         <div className="space-y-4">
           <div className="atelier-surface flex flex-wrap items-center justify-between gap-3 p-3">
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
+                  { id: '3d', label: '3D' },
                   { id: 'heatmap', label: 'Deviation Heatmap' },
                   { id: 'overlay', label: 'Overlay' },
                   { id: 'cad', label: 'CAD Master' },
@@ -272,7 +471,7 @@ function DigitalTwinContent() {
                   key={m.id}
                   type="button"
                   onClick={() => setViewMode(m.id)}
-                  className={`rounded-lg border px-3 py-1.5 text-[11px] font-medium transition ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
                     viewMode === m.id
                       ? 'border-[#d4af37]/60 bg-[#d4af37]/15 text-[#f4e2a8]'
                       : 'border-white/[0.08] bg-transparent text-[#98938a] hover:text-white'
@@ -282,20 +481,49 @@ function DigitalTwinContent() {
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                className="atelier-input w-auto py-1 text-[11px]"
+                value={materialPreset}
+                onChange={(e) => setMaterialPreset(e.target.value as PresentationMaterial)}
+                aria-label="Presentation material"
+              >
+                <option value="gold">Material: Gold</option>
+                <option value="silver">Material: Silver</option>
+                <option value="platinum">Material: Platinum</option>
+                <option value="neutral">Material: Neutral</option>
+              </select>
+
+              <select
+                className="atelier-input w-auto py-1 text-[11px]"
+                value={renderStyle}
+                onChange={(e) => setRenderStyle(e.target.value as MeshRenderStyle)}
+                aria-label="Mesh render style"
+              >
+                <option value="solid">Solid</option>
+                <option value="wireframe">Cyan Wireframe</option>
+                <option value="solid_wireframe">Solid + Wireframe</option>
+              </select>
+
               <button
                 type="button"
-                onClick={() => setWireframe((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
-                  wireframe ? 'border-[#d4af37]/60 bg-[#d4af37]/15 text-[#f4e2a8]' : 'border-white/[0.08] text-[#98938a]'
+                onClick={() =>
+                  setRenderStyle((s) => (s === 'wireframe' ? 'solid' : 'wireframe'))
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                  renderStyle !== 'solid'
+                    ? 'border-[#22d3ee]/60 bg-[#22d3ee]/15 text-[#67e8f9]'
+                    : 'border-white/[0.08] text-[#98938a]'
                 }`}
               >
                 <Layers size={12} /> Wireframe
               </button>
+
               <button
                 type="button"
                 onClick={() => setAutoSpin((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] ${
                   autoSpin ? 'border-[#d4af37]/60 bg-[#d4af37]/15 text-[#f4e2a8]' : 'border-white/[0.08] text-[#98938a]'
                 }`}
               >
@@ -305,63 +533,157 @@ function DigitalTwinContent() {
           </div>
 
           <DigitalTwinStudio3D
-            designType={inferDesignType(selectedJob.design_name)}
+            cadUrl={cadGlbUrl}
+            asMadeUrl={asMadeGlbUrl}
+            heatmapUrl={heatmapGlbUrl}
             viewMode={viewMode}
-            wireframe={wireframe}
+            materialPreset={materialPreset}
+            renderStyle={renderStyle}
             autoSpin={autoSpin}
-            deviationAmplitudeMm={computedPreview.devAmp}
-            toleranceMm={toleranceMm}
+            selectedComponent={selectedComponent}
+            onSelectComponent={setSelectedComponent}
+            onGeometryMeasured={setMeasuredFallback}
+            emptyMessage={emptyViewportMessage}
           />
+
+          <div className="atelier-surface grid gap-4 p-4 sm:grid-cols-2">
+            <div>
+              <label className="eyebrow mb-1.5 block">CAD MASTER MODEL ({cadModels.length})</label>
+              <select
+                className="atelier-input py-1.5 text-[12px]"
+                value={activeCad?.id || ''}
+                onChange={(e) => setSelectedCadId(e.target.value)}
+              >
+                {cadModels.length === 0 && <option value="">No CAD models uploaded</option>}
+                {cadModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.original_filename} ({(m.file_size_bytes / 1024).toFixed(0)} KB · {m.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="eyebrow mb-1.5 block">AS-MADE 3D SCAN ({asMadeModels.length})</label>
+              <select
+                className="atelier-input py-1.5 text-[12px]"
+                value={activeAsMade?.id || ''}
+                onChange={(e) => setSelectedAsMadeId(e.target.value)}
+              >
+                <option value="">None selected</option>
+                {asMadeModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.original_filename} ({(m.file_size_bytes / 1024).toFixed(0)} KB · {m.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         </div>
 
+        {/* Right: Job Card, Mesh Metadata & Three-Lock Check */}
         <div className="space-y-5">
           <div className="atelier-surface space-y-4 p-5">
             <div className="flex items-center justify-between">
-              <div className="eyebrow">JOB CARD</div>
-              <Pill tone={lockTone(computedPreview.overall)}>{computedPreview.overall}</Pill>
+              <div className="eyebrow">JOB CARD &amp; MESH</div>
+              <Pill tone={lockTone(latestInspection?.overall_status || 'AWAITING_DATA')}>
+                {(latestInspection?.overall_status || 'AWAITING_DATA').replace(/_/g, ' ')}
+              </Pill>
             </div>
 
-            <select
-              className="atelier-input text-[13px] font-medium"
-              value={selectedJob.id}
-              onChange={(e) => setSelectedJobId(e.target.value)}
-              aria-label="Select karigar job card"
-            >
-              {normalizedJobs.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.job_code} — {j.design_name}
-                </option>
-              ))}
-            </select>
+            {jobs.length === 0 ? (
+              <div className="rounded-lg border border-white/[0.08] bg-white/[0.02] p-3 text-[12px] text-[#98938a]">
+                No jewellery jobs available yet.
+              </div>
+            ) : (
+              <>
+                <select
+                  className="atelier-input text-[12px] font-medium"
+                  value={activeJob?.id || ''}
+                  onChange={(e) => setSelectedJobId(e.target.value)}
+                  aria-label="Select karigar job card"
+                >
+                  {jobs.map((j) => (
+                    <option key={j.id} value={j.id}>
+                      {j.job_code} — {j.design_name}
+                    </option>
+                  ))}
+                </select>
 
-            <div className="grid grid-cols-2 gap-3 border-y border-white/[0.08] py-3 text-[12px]">
-              <div>
-                <div className="eyebrow">ISSUED</div>
-                <div className="tabular-nums mt-1 font-medium text-[#f5f3ee]">
-                  {formatGrams(selectedJob.issued_gold_g)}
-                </div>
+                {activeJob && (
+                  <div className="grid grid-cols-2 gap-3 border-y border-white/[0.08] py-3 text-[12px]">
+                    <div>
+                      <div className="eyebrow">ISSUED</div>
+                      <div className="tabular-nums mt-1 font-medium text-[#f5f3ee]">
+                        {formatGrams(Number(activeJob.issued_gold_g))}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="eyebrow">RETURNED</div>
+                      <div className="tabular-nums mt-1 font-medium text-[#e7cc78]">
+                        {activeJob.returned_piece_g != null
+                          ? formatGrams(Number(activeJob.returned_piece_g))
+                          : 'Awaiting Data'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {activeCad && (
+              <div className="space-y-1.5 rounded-lg border border-white/[0.08] bg-white/[0.02] p-3 text-[11px] text-[#c7c2b9]">
+                {activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING' ? (
+                  <div className="text-[#e7cc78]">Extracting geometry &amp; dimensions ({activeCad.status})...</div>
+                ) : activeCad.status === 'FAILED' ? (
+                  <div className="text-[#f4a5b4]">Processing failed — dimensions unavailable.</div>
+                ) : (
+                  (() => {
+                    const dims = activeCad.metadata?.dimensions_mm ?? measuredFallback?.dimensions_mm;
+                    const hasDims = dims?.x != null && dims?.y != null && dims?.z != null;
+                    const vCount = activeCad.metadata?.vertex_count ?? measuredFallback?.vertex_count;
+                    const tCount = activeCad.metadata?.triangle_count ?? measuredFallback?.triangle_count;
+                    const unitLabel = activeCad.metadata?.unit_system || 'mm';
+                    return (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-[#8f8a81]">Dimensions (mm · {unitLabel})</span>
+                          <span className="mono">
+                            {hasDims ? `${dims!.x} × ${dims!.y} × ${dims!.z}` : 'Unavailable'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-[#8f8a81]">Vertices / Triangles</span>
+                          <span className="mono">
+                            {vCount != null ? vCount.toLocaleString() : '—'} /{' '}
+                            {tCount != null ? tCount.toLocaleString() : '—'}
+                          </span>
+                        </div>
+                        {activeCad.metadata?.surface_area_mm2 != null && (
+                          <div className="flex justify-between">
+                            <span className="text-[#8f8a81]">Surface Area</span>
+                            <span className="mono">{activeCad.metadata.surface_area_mm2} mm²</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between">
+                          <span className="text-[#8f8a81]">Watertight Volume</span>
+                          <span className="mono text-[#e7cc78]">
+                            {activeCad.metadata?.volume_cm3 != null
+                              ? `${activeCad.metadata.volume_cm3} cm³`
+                              : activeCad.metadata
+                                ? 'Open Mesh (Invalid)'
+                                : 'Awaiting Data'}
+                          </span>
+                        </div>
+                      </>
+                    );
+                  })()
+                )}
               </div>
-              <div>
-                <div className="eyebrow">RETURNED</div>
-                <div className="tabular-nums mt-1 font-medium text-[#e7cc78]">
-                  {selectedJob.returned_piece_g !== null ? formatGrams(selectedJob.returned_piece_g) : 'Pending'}
-                </div>
-              </div>
-              <div>
-                <div className="eyebrow">MAX DEVIATION</div>
-                <div className="tabular-nums mt-1 font-medium text-[#f5f3ee]">
-                  {computedPreview.maxDev.toFixed(3)} mm
-                </div>
-              </div>
-              <div>
-                <div className="eyebrow">WITHIN BAND</div>
-                <div className="tabular-nums mt-1 font-medium text-[#7be0b1]">{computedPreview.withinPct}%</div>
-              </div>
-            </div>
+            )}
 
             <div>
               <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                <span className="text-[#98938a]">Tolerance Threshold</span>
+                <span className="text-[#98938a]">Shape Tolerance</span>
                 <span className="mono text-[#e7cc78]">±{toleranceMm.toFixed(2)} mm</span>
               </div>
               <input
@@ -374,6 +696,35 @@ function DigitalTwinContent() {
                 className="w-full accent-[#d4af37]"
               />
             </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="eyebrow mb-1 block">ALLOY</label>
+                <select
+                  className="atelier-input py-1.5 text-[11px]"
+                  value={alloyCode}
+                  onChange={(e) => setAlloyCode(e.target.value)}
+                >
+                  <option value="22K">22K Gold (17.70)</option>
+                  <option value="24K">24K Gold (19.32)</option>
+                  <option value="18K">18K Gold (15.58)</option>
+                  <option value="14K">14K Gold (13.07)</option>
+                  <option value="SILVER_925">925 Silver (10.36)</option>
+                  <option value="PLATINUM_950">950 Pt (20.10)</option>
+                </select>
+              </div>
+              <div>
+                <label className="eyebrow mb-1 block">MEASURED MASS (G)</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  placeholder="Optional"
+                  className="atelier-input py-1.5 text-[11px]"
+                  value={measuredMassG}
+                  onChange={(e) => setMeasuredMassG(e.target.value)}
+                />
+              </div>
+            </div>
           </div>
 
           <div className="atelier-surface space-y-3 p-5">
@@ -382,37 +733,40 @@ function DigitalTwinContent() {
               <span className="font-editorial text-[20px] font-medium text-[#f5f3ee]">Three-Lock Check</span>
             </div>
 
-            {[
-              { name: 'Shape Lock', status: computedPreview.shapeStatus, detail: `${computedPreview.maxDev.toFixed(3)} mm max` },
-              { name: 'Volume Lock', status: computedPreview.volumeStatus, detail: `${selectedJob.expected_min_g.toFixed(1)}–${selectedJob.expected_max_g.toFixed(1)} g band` },
-              {
-                name: 'Metal Lock',
-                status: computedPreview.metalStatus,
-                detail: selectedJob.signed_variance_g !== null ? `${selectedJob.signed_variance_g.toFixed(3)} g variance` : 'Pending return',
-              },
-            ].map((lock) => (
-              <div key={lock.name} className="flex items-center justify-between rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2.5">
-                <div>
-                  <div className="text-[12px] font-medium text-[#f5f3ee]">{lock.name}</div>
-                  <div className="text-[11px] text-[#8f8a81]">{lock.detail}</div>
+            {[shapeLock, volumeLock, metalLock].map((lock) => (
+              <div
+                key={lock.lock_name}
+                className="space-y-1 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[12px] font-medium text-[#f5f3ee]">{lock.lock_name}</div>
+                  <Pill tone={lockTone(lock.status)}>{lock.status.replace(/_/g, ' ')}</Pill>
                 </div>
-                <Pill tone={lockTone(lock.status)}>{lock.status}</Pill>
+                <div className="text-[11px] text-[#c7c2b9]">{lock.measured_value}</div>
+                <div className="text-[10px] text-[#8f8a81]">{lock.explanation}</div>
               </div>
             ))}
 
-            <div className="flex flex-col gap-2 pt-2">
-              <Button onClick={() => void handleRunInspection(false)} disabled={saving} variant="secondary">
-                <Eye size={14} /> Record Check
+            {canUpload && (
+              <Button
+                className="w-full"
+                disabled={!activeCad || activeCad.status !== 'READY' || compareMutation.isPending}
+                onClick={() => compareMutation.mutate()}
+              >
+                <Scale size={14} />{' '}
+                {compareMutation.isPending ? 'Computing Three-Lock...' : 'Run Three-Lock Check'}
               </Button>
-              <Button onClick={() => void handleRunInspection(true)} disabled={saving}>
-                <ShieldCheck size={14} /> Confirm &amp; Seal Preview
-              </Button>
-            </div>
+            )}
 
-            {localSeal && (
-              <div className="rounded-lg border border-[#3d9c72]/35 bg-[#123325]/50 p-3 text-[11px] text-[#7be0b1]">
+            {latestInspection?.deviation && (
+              <div className="rounded-lg border border-[#3d9c72]/35 bg-[#123325]/50 p-3 text-[11px] text-[#7be0b1] space-y-1">
                 <div className="flex items-center gap-1.5 font-medium">
-                  <CheckCircle2 size={13} /> Sealed: {localSeal.inspection_id}
+                  <CheckCircle2 size={13} /> {latestInspection.deviation.alignment_method}
+                </div>
+                <div className="text-[10px] opacity-85">
+                  Max {latestInspection.deviation.max_deviation_mm} mm · RMS{' '}
+                  {latestInspection.deviation.rms_deviation_mm} mm · Mean{' '}
+                  {latestInspection.deviation.mean_abs_deviation_mm} mm
                 </div>
               </div>
             )}

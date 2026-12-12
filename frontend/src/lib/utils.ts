@@ -19,3 +19,16 @@ export function formatGrams(weight: number, decimals = 3): string {
   if (!Number.isFinite(weight)) return '0.000 g';
   return `${weight.toFixed(decimals)} g`;
 }
+
+export function validateHuidFormat(raw: string): {
+  valid: boolean;
+  normalized: string | null;
+  status: 'NOT_PROVIDED' | 'FORMAT_VALID' | 'VERIFICATION_FAILED';
+} {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return { valid: false, normalized: null, status: 'NOT_PROVIDED' };
+  if (/^[A-Z0-9]{6}$/.test(cleaned)) {
+    return { valid: true, normalized: cleaned, status: 'FORMAT_VALID' };
+  }
+  return { valid: false, normalized: null, status: 'VERIFICATION_FAILED' };
+}
