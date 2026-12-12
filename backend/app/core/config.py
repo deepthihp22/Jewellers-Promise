@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     demo_mode: bool = Field(default=True)
     api_v1_prefix: str = Field(default="/api/v1")
     allowed_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+    allowed_origin_regex: str = Field(default="")
 
     # Configurable GST & Fairness Policy (versioned, pending accountant/CBIC review)
     gst_policy_version: str = Field(default="policy v1: pending accountant/CBIC review")
@@ -65,7 +66,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> List[str]:
-        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
 
     @property
     def postgres_configured(self) -> bool:

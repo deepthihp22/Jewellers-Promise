@@ -26,8 +26,29 @@ import {
   AnalyticsFinding,
 } from './types';
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') || 'http://localhost:8000/api/v1';
+function resolveApiBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
+  if (configured) {
+    return /\/api\/v1$/i.test(configured) ? configured : `${configured}/api/v1`;
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    return 'http://localhost:8000/api/v1';
+  }
+  return '';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+
+function requireApiBaseUrl(): string {
+  if (!API_BASE_URL) {
+    throw new ApiError(
+      0,
+      'Backend API URL is not configured. Set NEXT_PUBLIC_API_URL in your deployment environment variables.',
+      'API_URL_NOT_CONFIGURED'
+    );
+  }
+  return API_BASE_URL;
+}
 
 export const APP_BASE_URL =
   process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') ||
@@ -75,7 +96,8 @@ async function apiFetch<T>(
     headers['Idempotency-Key'] = options.idempotencyKey;
   }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
+  const baseUrl = requireApiBaseUrl();
+  const res = await fetch(`${baseUrl}${path}`, {
     method: options.method || 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -614,9 +636,10 @@ export async function uploadCadModelApi(
     form.append('unit_system', unitSystem);
     if (jobId) form.append('job_id', jobId);
 
+  const baseUrl = requireApiBaseUrl();
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API_BASE_URL}/digital-twin/models/upload`);
+    xhr.open('POST', `${baseUrl}/digital-twin/models/upload`);
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && onProgress) {
@@ -656,7 +679,8 @@ export async function fetchCadModel(token: string, modelId: string): Promise<Cad
 }
 
 export async function fetchAuthenticatedGlbUrl(token: string, path: string): Promise<string> {
-  const res = await fetch(`${API_BASE_URL}${path}`, {
+  const baseUrl = requireApiBaseUrl();
+  const res = await fetch(`${baseUrl}${path}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) {
