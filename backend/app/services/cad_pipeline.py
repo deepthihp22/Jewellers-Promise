@@ -196,21 +196,34 @@ def compare_cad_to_as_made(
     cad_centered.apply_translation(-cad_center)
     as_made_mesh.apply_translation(-as_center)
 
+    cad_samples, _ = trimesh.sample.sample_surface(
+        cad_centered, min(25000, max(4000, len(cad_centered.faces) * 2)), seed=42
+    )
+    cad_ref_points = (
+        np.vstack([cad_centered.vertices, cad_samples]) if len(cad_centered.vertices) > 0 else cad_samples
+    )
+    tree = cKDTree(cad_ref_points)
+    dists, _ = tree.query(as_made_mesh.vertices, workers=-1)
+    base_rms = float(np.sqrt(np.mean(np.square(dists))))
+
     alignment_method = "Centroid Alignment"
     try:
-        src_pts, _ = trimesh.sample.sample_surface(as_made_mesh, min(2000, max(200, len(as_made_mesh.vertices))))
-        dst_pts, _ = trimesh.sample.sample_surface(cad_centered, min(2000, max(200, len(cad_centered.vertices))))
+        icp_count = min(2000, max(500, len(as_made_mesh.vertices)))
+        src_pts, _ = trimesh.sample.sample_surface(as_made_mesh, icp_count, seed=42)
+        dst_pts, _ = trimesh.sample.sample_surface(cad_centered, icp_count, seed=43)
         matrix, _transformed, _cost = trimesh.registration.icp(
-            src_pts, dst_pts, initial=np.eye(4), threshold=1e-4, max_iterations=30
+            src_pts, dst_pts, initial=np.eye(4), threshold=1e-4, max_iterations=30, scale=False
         )
-        as_made_mesh.apply_transform(matrix)
-        alignment_method = "Centroid + ICP Surface Registration"
+        icp_candidate = as_made_mesh.copy()
+        icp_candidate.apply_transform(matrix)
+        icp_dists, _ = tree.query(icp_candidate.vertices, workers=-1)
+        icp_rms = float(np.sqrt(np.mean(np.square(icp_dists))))
+        if icp_rms < base_rms - 1e-6:
+            as_made_mesh = icp_candidate
+            dists = icp_dists
+            alignment_method = "Centroid + ICP Surface Registration"
     except Exception:
         pass
-
-    cad_samples, _ = trimesh.sample.sample_surface(cad_centered, min(25000, max(4000, len(cad_centered.faces) * 2)))
-    tree = cKDTree(cad_samples)
-    dists, _ = tree.query(as_made_mesh.vertices, workers=-1)
 
     min_dev = float(np.min(dists))
     max_dev = float(np.max(dists))
