@@ -150,6 +150,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [persistSession]);
 
+  useEffect(() => {
+    const handleAuthInvalid = (evt: Event) => {
+      const detail = (evt as CustomEvent<string | undefined>).detail;
+      persistSession(null, null);
+      queryClient.clear();
+      setAuthError(detail || 'Your session expired. Please sign in again.');
+    };
+    window.addEventListener('jp:auth-invalid', handleAuthInvalid);
+    return () => window.removeEventListener('jp:auth-invalid', handleAuthInvalid);
+  }, [persistSession, queryClient]);
+
   return (
     <AuthContext.Provider
       value={{

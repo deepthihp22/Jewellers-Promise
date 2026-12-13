@@ -58,10 +58,28 @@ function lockTone(status: LockCheckStatus) {
   return 'neutral';
 }
 
+const SUPPORTED_CAD_EXTENSIONS = new Set([
+  '.step',
+  '.stp',
+  '.igs',
+  '.iges',
+  '.stl',
+  '.obj',
+  '.glb',
+  '.gltf',
+  '.3dm',
+]);
+const MAX_CAD_BYTES = 50 * 1024 * 1024;
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 function DigitalTwinContent() {
   const searchParams = useSearchParams();
   const initialJobId = searchParams.get('jobId') || '';
-  const { token, role } = useAuth();
+  const { token, role, principal } = useAuth();
   const queryClient = useQueryClient();
   const canUpload = ['owner', 'manager', 'staff', 'karigar'].includes(role);
 
@@ -94,6 +112,7 @@ function DigitalTwinContent() {
   const [unitSystem, setUnitSystem] = useState<'mm' | 'cm' | 'in'>('mm');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [lastFile, setLastFile] = useState<{ file: File; kind: CadRoleKind } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -102,7 +121,17 @@ function DigitalTwinContent() {
   const [cadGlbUrl, setCadGlbUrl] = useState<string | null>(null);
   const [asMadeGlbUrl, setAsMadeGlbUrl] = useState<string | null>(null);
   const [heatmapGlbUrl, setHeatmapGlbUrl] = useState<string | null>(null);
+  const [glbLoading, setGlbLoading] = useState(false);
+  const [glbError, setGlbError] = useState<string | null>(null);
   const [measuredFallback, setMeasuredFallback] = useState<ClientGeometryStats | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !principal?.store_id) return;
+    const savedCad = window.sessionStorage.getItem(`jp_dt_cad_${principal.store_id}`);
+    const savedScan = window.sessionStorage.getItem(`jp_dt_asmade_${principal.store_id}`);
+    if (savedCad) setSelectedCadId((prev) => prev || savedCad);
+    if (savedScan) setSelectedAsMadeId((prev) => prev || savedScan);
+  }, [principal?.store_id]);
 
   const jobsQuery = useQuery({
     queryKey: ['dt-jobs', token],
@@ -142,12 +171,28 @@ function DigitalTwinContent() {
   const asMadeModels = allModels.filter((m) => m.role_kind === 'AS_MADE');
 
   const activeJob = jobs.find((j) => j.id === selectedJobId) || jobs[0] || null;
-  const activeCad = cadModels.find((m) => m.id === selectedCadId) || cadModels[0] || null;
+  const activeCad =
+    cadModels.find((m) => m.id === selectedCadId) ||
+    cadModels.find((m) => m.status === 'READY') ||
+    cadModels[0] ||
+    null;
   const activeAsMade = asMadeModels.find((m) => m.id === selectedAsMadeId) || null;
   const activeCadId = activeCad?.id || null;
   const activeCadStatus = activeCad?.status || null;
   const activeAsMadeId = activeAsMade?.id || null;
   const activeAsMadeStatus = activeAsMade?.status || null;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !principal?.store_id) return;
+    if (selectedCadId) {
+      window.sessionStorage.setItem(`jp_dt_cad_${principal.store_id}`, selectedCadId);
+    }
+    if (selectedAsMadeId) {
+      window.sessionStorage.setItem(`jp_dt_asmade_${principal.store_id}`, selectedAsMadeId);
+    } else {
+      window.sessionStorage.removeItem(`jp_dt_asmade_${principal.store_id}`);
+    }
+  }, [principal?.store_id, selectedCadId, selectedAsMadeId]);
 
   const latestInspection =
     inspectionsQuery.data?.items.find(
@@ -163,18 +208,29 @@ function DigitalTwinContent() {
     let objectUrl: string | null = null;
     if (!token || !activeCadId || activeCadStatus !== 'READY') {
       setCadGlbUrl(null);
+      setGlbError(null);
+      setGlbLoading(false);
       return;
     }
+    setGlbLoading(true);
+    setGlbError(null);
     fetchAuthenticatedGlbUrl(token, `/digital-twin/models/${activeCadId}/glb`)
       .then((url) => {
         if (revoked) URL.revokeObjectURL(url);
         else {
           objectUrl = url;
           setCadGlbUrl(url);
+          setGlbError(null);
         }
       })
-      .catch(() => {
-        if (!revoked) setCadGlbUrl(null);
+      .catch((err) => {
+        if (!revoked) {
+          setCadGlbUrl(null);
+          setGlbError(err instanceof Error ? err.message : 'Failed to load 3D CAD geometry.');
+        }
+      })
+      .finally(() => {
+        if (!revoked) setGlbLoading(false);
       });
     return () => {
       revoked = true;
@@ -197,8 +253,11 @@ function DigitalTwinContent() {
           setAsMadeGlbUrl(url);
         }
       })
-      .catch(() => {
-        if (!revoked) setAsMadeGlbUrl(null);
+      .catch((err) => {
+        if (!revoked) {
+          setAsMadeGlbUrl(null);
+          setGlbError(err instanceof Error ? err.message : 'Failed to load As-Made 3D geometry.');
+        }
       });
     return () => {
       revoked = true;
@@ -231,9 +290,29 @@ function DigitalTwinContent() {
   }, [token, latestInspectionId, latestHeatmapPath]);
 
   const handleFileUpload = async (file: File, kind: CadRoleKind) => {
-    if (!token) return;
+    if (!token || uploadProgress !== null) return;
+    const ext = file.name.includes('.') ? `.${file.name.split('.').pop()!.toLowerCase()}` : '';
+    if (!SUPPORTED_CAD_EXTENSIONS.has(ext)) {
+      setUploadSuccess(null);
+      setUploadError(
+        `Unsupported format '${ext || 'unknown'}'. Supported: ${Array.from(SUPPORTED_CAD_EXTENSIONS).join(', ')}.`
+      );
+      return;
+    }
+    if (file.size === 0) {
+      setUploadSuccess(null);
+      setUploadError('Selected CAD file is empty.');
+      return;
+    }
+    if (file.size > MAX_CAD_BYTES) {
+      setUploadSuccess(null);
+      setUploadError(`File exceeds 50 MB limit (${formatFileSize(file.size)}).`);
+      return;
+    }
+
     setLastFile({ file, kind });
     setUploadError(null);
+    setUploadSuccess(null);
     setUploadProgress(0);
     try {
       const created = await uploadCadModelApi(
@@ -245,7 +324,9 @@ function DigitalTwinContent() {
         unitSystem
       );
       setUploadProgress(null);
-      setShowUploadPanel(false);
+      setUploadSuccess(
+        `${kind === 'CAD_MASTER' ? 'CAD Master' : 'As-Made Scan'} "${created.original_filename}" (${formatFileSize(file.size)}) uploaded and queued for geometry processing.`
+      );
       if (kind === 'CAD_MASTER') {
         setSelectedCadId(created.id);
         setViewMode('3d');
@@ -312,12 +393,19 @@ function DigitalTwinContent() {
     },
   });
 
-  const emptyViewportMessage =
-    viewMode === 'heatmap' && !activeAsMade
-      ? 'Deviation analysis unavailable. Upload an As-Made 3D scan.'
-      : viewMode === 'as_made' && !activeAsMade
-        ? 'Awaiting actual 3D scan. Upload an As-Made scan to inspect.'
-        : 'Upload your first CAD model to begin.';
+  const emptyViewportMessage = glbLoading
+    ? 'Loading 3D geometry...'
+    : glbError
+      ? glbError
+      : activeCad && (activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING')
+        ? `Processing geometry for ${activeCad.original_filename} (${activeCad.status})...`
+        : activeCad && activeCad.status === 'FAILED'
+          ? `Conversion failed for ${activeCad.original_filename}.`
+          : viewMode === 'heatmap' && !activeAsMade
+            ? 'Deviation analysis unavailable. Upload an As-Made 3D scan.'
+            : viewMode === 'as_made' && !activeAsMade
+              ? 'Awaiting actual 3D scan. Upload an As-Made scan to inspect.'
+              : 'Upload your first CAD model to begin.';
 
   const shapeLock = latestInspection?.shape_lock || {
     lock_name: 'Shape Lock' as const,
@@ -451,18 +539,32 @@ function DigitalTwinContent() {
           </div>
 
           <div
-            onClick={() => fileInputRef.current?.click()}
-            className="cursor-pointer rounded-xl border border-dashed border-white/[0.18] bg-white/[0.02] p-8 text-center hover:border-[#d4af37]/50"
+            onClick={() => {
+              if (uploadProgress === null) fileInputRef.current?.click();
+            }}
+            className={`rounded-xl border border-dashed border-white/[0.18] bg-white/[0.02] p-8 text-center transition ${
+              uploadProgress !== null
+                ? 'cursor-not-allowed opacity-65'
+                : 'cursor-pointer hover:border-[#d4af37]/50'
+            }`}
           >
             <Upload size={22} className="mx-auto mb-2 text-[#e7cc78]" />
             <div className="text-[13px] font-medium text-[#f5f3ee]">
-              Drag &amp; drop a 3D CAD file here, or click to browse
+              {uploadProgress !== null
+                ? 'Upload in progress...'
+                : 'Drag & drop a 3D CAD file here, or click to browse'}
             </div>
+            {lastFile && (
+              <div className="mt-1.5 text-[11px] text-[#98938a]">
+                Selected: <span className="text-[#e7cc78]">{lastFile.file.name}</span> ({formatFileSize(lastFile.file.size)})
+              </div>
+            )}
             <input
               ref={fileInputRef}
               type="file"
               accept=".step,.stp,.igs,.iges,.stl,.obj,.glb,.gltf,.3dm"
               className="hidden"
+              disabled={uploadProgress !== null}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) void handleFileUpload(f, uploadRole);
@@ -474,12 +576,27 @@ function DigitalTwinContent() {
           {uploadProgress !== null && (
             <div className="space-y-1">
               <div className="flex justify-between text-[11px] text-[#e7cc78]">
-                <span>Uploading {lastFile?.file.name}...</span>
+                <span>
+                  Uploading {lastFile?.file.name} ({lastFile ? formatFileSize(lastFile.file.size) : ''})...
+                </span>
                 <span>{uploadProgress}%</span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
                 <div className="h-full bg-[#d4af37] transition-all" style={{ width: `${uploadProgress}%` }} />
               </div>
+            </div>
+          )}
+
+          {uploadSuccess && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[#3d9c72]/40 bg-[#123325]/60 p-3 text-[12px] text-[#7be0b1]">
+              <span>{uploadSuccess}</span>
+              <button
+                type="button"
+                onClick={() => setUploadSuccess(null)}
+                className="text-[11px] underline hover:text-white"
+              >
+                Dismiss
+              </button>
             </div>
           )}
         </section>

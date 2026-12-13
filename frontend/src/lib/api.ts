@@ -56,6 +56,12 @@ export const APP_BASE_URL =
   process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') ||
   (typeof window !== 'undefined' ? window.location.origin : '');
 
+export function notifyAuthInvalid(detail?: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('jp:auth-invalid', { detail }));
+  }
+}
+
 export class ApiError extends Error {
   status: number;
   errorCode: string;
@@ -111,6 +117,9 @@ async function apiFetch<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401) {
+      notifyAuthInvalid(data.detail);
+    }
     throw new ApiError(
       res.status,
       data.detail || `Request failed (${res.status})`,
@@ -654,6 +663,9 @@ export async function uploadCadModelApi(
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(data as CadModelRecord);
         } else {
+          if (xhr.status === 401) {
+            notifyAuthInvalid(data.detail);
+          }
           reject(new ApiError(xhr.status, data.detail || `Upload failed (${xhr.status})`, data.error_code));
         }
       } catch {
@@ -686,7 +698,11 @@ export async function fetchAuthenticatedGlbUrl(token: string, path: string): Pro
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) {
-    throw new Error(`Failed to load 3D model (${res.status})`);
+    const errBody = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      notifyAuthInvalid(errBody.detail);
+    }
+    throw new ApiError(res.status, errBody.detail || `Failed to load 3D model (${res.status})`, errBody.error_code);
   }
   const blob = await res.blob();
   return URL.createObjectURL(blob);
@@ -711,6 +727,9 @@ export async function uploadDigitalTwinDocumentApi(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401) {
+      notifyAuthInvalid(data.detail);
+    }
     throw new ApiError(res.status, data.detail || `Document upload failed (${res.status})`, data.error_code);
   }
   return data as DigitalTwinDocumentRecord;
