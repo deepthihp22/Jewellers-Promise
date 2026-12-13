@@ -13,3 +13,4 @@ rhino3dm>=8.9.0
 cascadio>=0.1.0
 scipy>=1.14.0
 numpy>=2.0.0
+networkx>=3.2

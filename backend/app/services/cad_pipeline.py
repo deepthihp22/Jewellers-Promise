@@ -183,15 +183,15 @@ def _validate_and_repair_mesh(mesh: trimesh.Trimesh) -> Tuple[trimesh.Trimesh, D
         if not repaired.is_watertight:
             trimesh.repair.fill_holes(repaired)
             actions.append("attempted boundary hole filling")
-    except Exception:
-        pass
+    except Exception as exc:
+        actions.append(f"boundary hole filling failed: {type(exc).__name__}")
 
     try:
         trimesh.repair.fix_winding(repaired)
         trimesh.repair.fix_normals(repaired)
         actions.append("recalculated face winding and normals")
-    except Exception:
-        pass
+    except Exception as exc:
+        actions.append(f"winding/normal recalculation failed: {type(exc).__name__}")
 
     post_areas = repaired.area_faces
     post_degenerate = int(np.sum(post_areas <= 1e-12)) if post_areas is not None else 0
