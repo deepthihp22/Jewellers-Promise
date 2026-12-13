@@ -252,6 +252,15 @@ export interface CadModelRecord {
     is_watertight?: boolean;
     is_winding_consistent?: boolean;
     degenerate_faces?: number;
+    boundary_edges?: number;
+    non_manifold_edges?: number;
+    connected_components?: number;
+    repaired?: boolean;
+    repair_attempted?: boolean;
+    repair_actions?: string[];
+    mesh_diagnostics?: string;
+    file_sha256?: string;
+    idempotency_key?: string;
     mesh_valid?: boolean;
     vertex_count?: number | null;
     triangle_count?: number | null;

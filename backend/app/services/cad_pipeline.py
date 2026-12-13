@@ -115,6 +115,132 @@ def _scene_to_merged_mesh(scene: trimesh.Scene) -> trimesh.Trimesh:
     return trimesh.util.concatenate(meshes)
 
 
+def _count_edge_topology(mesh: trimesh.Trimesh) -> Tuple[int, int]:
+    """Count open boundary edges (count==1) and non-manifold edges (count>2) in one pass."""
+    if len(mesh.faces) == 0:
+        return 0, 0
+    edges = np.sort(mesh.edges, axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    boundary = int(np.sum(counts == 1))
+    non_manifold = int(np.sum(counts > 2))
+    return boundary, non_manifold
+
+
+def _validate_and_repair_mesh(mesh: trimesh.Trimesh) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+    """Inspect mesh topology, attempt conservative repair if needed, and re-verify watertightness."""
+    raw_areas = mesh.area_faces
+    raw_degenerate = int(np.sum(raw_areas <= 1e-12)) if raw_areas is not None else 0
+    raw_watertight = bool(mesh.is_watertight)
+    raw_winding = bool(mesh.is_winding_consistent)
+    raw_boundary, raw_non_manifold = _count_edge_topology(mesh)
+    try:
+        components = len(mesh.split(only_watertight=False))
+    except Exception:
+        components = 1
+
+    if raw_watertight and raw_winding and raw_degenerate == 0 and float(abs(mesh.volume)) > 0:
+        return mesh, {
+            "is_watertight": True,
+            "is_winding_consistent": True,
+            "degenerate_faces": 0,
+            "boundary_edges": 0,
+            "non_manifold_edges": 0,
+            "connected_components": components,
+            "repaired": False,
+            "repair_attempted": False,
+            "repair_actions": [],
+            "mesh_diagnostics": "Mesh is watertight and winding-consistent without repair.",
+        }
+
+    # Attempt conservative non-destructive repair on a copy
+    repaired = mesh.copy()
+    actions: List[str] = []
+    try:
+        before_verts = len(repaired.vertices)
+        repaired.merge_vertices()
+        if len(repaired.vertices) < before_verts:
+            actions.append(f"merged {before_verts - len(repaired.vertices)} duplicate/seam vertices")
+    except Exception:
+        pass
+
+    try:
+        if repaired.area_faces is not None:
+            valid_mask = repaired.area_faces > 1e-12
+            if not np.all(valid_mask):
+                removed = int(np.sum(~valid_mask))
+                repaired.update_faces(valid_mask)
+                actions.append(f"removed {removed} degenerate faces")
+        unique_mask = repaired.unique_faces()
+        if not np.all(unique_mask):
+            removed_dup = int(np.sum(~unique_mask))
+            repaired.update_faces(unique_mask)
+            actions.append(f"removed {removed_dup} duplicate faces")
+        repaired.remove_unreferenced_vertices()
+    except Exception:
+        pass
+
+    try:
+        if not repaired.is_watertight:
+            trimesh.repair.fill_holes(repaired)
+            actions.append("attempted boundary hole filling")
+    except Exception:
+        pass
+
+    try:
+        trimesh.repair.fix_winding(repaired)
+        trimesh.repair.fix_normals(repaired)
+        actions.append("recalculated face winding and normals")
+    except Exception:
+        pass
+
+    post_areas = repaired.area_faces
+    post_degenerate = int(np.sum(post_areas <= 1e-12)) if post_areas is not None else 0
+    post_watertight = bool(repaired.is_watertight)
+    post_winding = bool(repaired.is_winding_consistent)
+    post_boundary, post_non_manifold = _count_edge_topology(repaired)
+    post_valid = bool(
+        post_watertight
+        and post_winding
+        and post_degenerate == 0
+        and len(repaired.faces) > 0
+        and float(abs(repaired.volume)) > 0
+    )
+
+    if post_valid:
+        diag = f"Mesh repaired successfully ({', '.join(actions)}). Watertightness verified post-repair."
+        return repaired, {
+            "is_watertight": True,
+            "is_winding_consistent": True,
+            "degenerate_faces": 0,
+            "boundary_edges": post_boundary,
+            "non_manifold_edges": post_non_manifold,
+            "connected_components": components,
+            "repaired": True,
+            "repair_attempted": True,
+            "repair_actions": actions,
+            "mesh_diagnostics": diag,
+        }
+
+    diag = (
+        f"Mesh remains non-watertight/invalid after conservative repair (boundary edges: {post_boundary}, "
+        f"non-manifold edges: {post_non_manifold}, watertight: {post_watertight}, "
+        f"winding consistent: {post_winding}, degenerate faces: {post_degenerate}, components: {components}). "
+        "Close open surface loops or resolve non-manifold/shared edges in CAD before volume certification."
+    )
+    return mesh, {
+        "is_watertight": raw_watertight,
+        "is_winding_consistent": raw_winding,
+        "degenerate_faces": raw_degenerate,
+        "boundary_edges": post_boundary,
+        "non_manifold_edges": post_non_manifold,
+        "connected_components": components,
+        "repaired": False,
+        "repair_attempted": True,
+        "repair_actions": actions,
+        "mesh_diagnostics": diag,
+    }
+
+
 def convert_cad_file_to_glb(
     original_path: Path,
     glb_path: Path,
@@ -128,24 +254,23 @@ def convert_cad_file_to_glb(
         scene = scene.copy()
         scene.apply_scale(scale_mm)
 
-    merged = _scene_to_merged_mesh(scene)
-    if len(merged.vertices) == 0 or len(merged.faces) == 0:
+    merged_raw = _scene_to_merged_mesh(scene)
+    if len(merged_raw.vertices) == 0 or len(merged_raw.faces) == 0:
         raise ValueError("Mesh has zero vertices or faces.")
 
-    # Validate triangle areas for degenerate faces
-    areas = merged.area_faces
-    degenerate_faces = int(np.sum(areas <= 1e-12)) if areas is not None else 0
+    merged, topo = _validate_and_repair_mesh(merged_raw)
+    degenerate_faces = int(topo["degenerate_faces"])
 
     extents = merged.extents if merged.extents is not None else np.array([0.0, 0.0, 0.0])
     total_vertices = int(sum(len(g.vertices) for g in scene.geometry.values() if hasattr(g, "vertices")))
     total_faces = int(sum(len(g.faces) for g in scene.geometry.values() if hasattr(g, "faces")))
 
-    is_watertight = bool(merged.is_watertight)
-    is_winding_consistent = bool(merged.is_winding_consistent)
+    is_watertight = bool(topo["is_watertight"])
+    is_winding_consistent = bool(topo["is_winding_consistent"])
     # Volume is ONLY reported when the mesh is watertight and winding-consistent
     volume_cm3 = (
         round(float(abs(merged.volume)) / 1000.0, 4)
-        if (is_watertight and is_winding_consistent and float(abs(merged.volume)) > 0)
+        if (is_watertight and is_winding_consistent and degenerate_faces == 0 and float(abs(merged.volume)) > 0)
         else None
     )
     surface_area_mm2 = round(float(merged.area), 3) if merged.area is not None else None
@@ -168,6 +293,13 @@ def convert_cad_file_to_glb(
         "is_watertight": is_watertight,
         "is_winding_consistent": is_winding_consistent,
         "degenerate_faces": degenerate_faces,
+        "boundary_edges": topo["boundary_edges"],
+        "non_manifold_edges": topo["non_manifold_edges"],
+        "connected_components": topo["connected_components"],
+        "repaired": topo["repaired"],
+        "repair_attempted": topo["repair_attempted"],
+        "repair_actions": topo["repair_actions"],
+        "mesh_diagnostics": topo["mesh_diagnostics"],
         "mesh_valid": bool(is_watertight and is_winding_consistent and degenerate_faces == 0),
         "vertex_count": total_vertices,
         "triangle_count": total_faces,
@@ -208,11 +340,11 @@ def compare_cad_to_as_made(
 
     alignment_method = "Centroid Alignment"
     try:
-        icp_count = min(2000, max(500, len(as_made_mesh.vertices)))
+        icp_count = min(2000, max(1500, len(as_made_mesh.vertices)))
         src_pts, _ = trimesh.sample.sample_surface(as_made_mesh, icp_count, seed=42)
         dst_pts, _ = trimesh.sample.sample_surface(cad_centered, icp_count, seed=43)
         matrix, _transformed, _cost = trimesh.registration.icp(
-            src_pts, dst_pts, initial=np.eye(4), threshold=1e-4, max_iterations=30, scale=False
+            src_pts, dst_pts, initial=np.eye(4), threshold=1e-5, max_iterations=80, scale=False
         )
         icp_candidate = as_made_mesh.copy()
         icp_candidate.apply_transform(matrix)
@@ -231,28 +363,33 @@ def compare_cad_to_as_made(
     rms_dev = float(np.sqrt(np.mean(np.square(dists))))
     within_pct = float(np.mean(dists <= tolerance_mm) * 100.0)
 
-    colors = np.zeros((len(as_made_mesh.vertices), 4), dtype=np.uint8)
-    tol = max(tolerance_mm, 1e-4)
-    ratios = dists / tol
-    for i, r in enumerate(ratios):
-        if r <= 0.72:
-            colors[i] = [45, 122, 88, 255]
-        elif r <= 1.15:
-            t = (r - 0.72) / 0.43
-            colors[i] = [
-                int(45 + t * (212 - 45)),
-                int(122 + t * (136 - 122)),
-                int(88 + t * (42 - 88)),
-                255,
-            ]
-        else:
-            t = min(1.0, (r - 1.15) / 0.85)
-            colors[i] = [
-                int(212 + t * (184 - 212)),
-                int(136 + t * (50 - 136)),
-                int(42 + t * (71 - 42)),
-                255,
-            ]
+    tol = max(float(tolerance_mm), 1e-4)
+    ratios = np.nan_to_num(dists / tol, nan=0.0, posinf=2.0, neginf=0.0)
+    colors = np.empty((len(as_made_mesh.vertices), 4), dtype=np.uint8)
+    colors[:, 3] = 255
+
+    low_mask = ratios <= 0.5
+    mid_mask = (~low_mask) & (ratios <= 1.0)
+    high_mask = ~(low_mask | mid_mask)
+
+    if np.any(low_mask):
+        t = ratios[low_mask] / 0.5
+        colors[low_mask, 0] = (34 + t * (190 - 34)).astype(np.uint8)
+        colors[low_mask, 1] = (139 + t * (210 - 139)).astype(np.uint8)
+        colors[low_mask, 2] = (94 + t * (75 - 94)).astype(np.uint8)
+    if np.any(mid_mask):
+        t = (ratios[mid_mask] - 0.5) / 0.5
+        colors[mid_mask, 0] = (190 + t * (249 - 190)).astype(np.uint8)
+        colors[mid_mask, 1] = (210 + t * (115 - 210)).astype(np.uint8)
+        colors[mid_mask, 2] = (75 + t * (22 - 75)).astype(np.uint8)
+    if np.any(high_mask):
+        t = np.minimum(1.0, (ratios[high_mask] - 1.0) / 0.5)
+        colors[high_mask, 0] = (249 + t * (220 - 249)).astype(np.uint8)
+        colors[high_mask, 1] = (115 + t * (38 - 115)).astype(np.uint8)
+        colors[high_mask, 2] = (22 + t * (38 - 22)).astype(np.uint8)
+
+    sample_count = len(cad_samples)
+    del cad_samples, cad_ref_points
 
     as_made_mesh.visual = trimesh.visual.ColorVisuals(mesh=as_made_mesh, vertex_colors=colors)
     out_scene = trimesh.Scene()
@@ -282,7 +419,7 @@ def compare_cad_to_as_made(
         "cad_volume_cm3": cad_vol,
         "as_made_volume_cm3": as_vol,
         "alignment_method": alignment_method,
-        "sampling_strategy": f"25k/dense uniform surface sample ({len(cad_samples)} reference points vs {len(as_made_mesh.vertices)} scan vertices)",
+        "sampling_strategy": f"25k/dense uniform surface sample ({sample_count} reference points vs {len(as_made_mesh.vertices)} scan vertices)",
         "limitations": (
             "Surface deviation is measured via nearest-neighbor distance from As-Made vertices to sampled CAD surface "
             "after centroid/ICP registration. Internal cavities and uncalibrated scan scales affect accuracy."

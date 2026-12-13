@@ -26,6 +26,7 @@ import {
   fetchDigitalTwinDocuments,
   fetchDigitalTwinInspections,
   fetchJobs,
+  makeIdempotencyKey,
   runDigitalTwinCompareApi,
   uploadCadModelApi,
   uploadDigitalTwinDocumentApi,
@@ -112,8 +113,9 @@ function DigitalTwinContent() {
   const [unitSystem, setUnitSystem] = useState<'mm' | 'cm' | 'in'>('mm');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [compareError, setCompareError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
-  const [lastFile, setLastFile] = useState<{ file: File; kind: CadRoleKind } | null>(null);
+  const [lastFile, setLastFile] = useState<{ file: File; kind: CadRoleKind; idempotencyKey: string } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -289,7 +291,7 @@ function DigitalTwinContent() {
     };
   }, [token, latestInspectionId, latestHeatmapPath]);
 
-  const handleFileUpload = async (file: File, kind: CadRoleKind) => {
+  const handleFileUpload = async (file: File, kind: CadRoleKind, retryKey?: string) => {
     if (!token || uploadProgress !== null) return;
     const ext = file.name.includes('.') ? `.${file.name.split('.').pop()!.toLowerCase()}` : '';
     if (!SUPPORTED_CAD_EXTENSIONS.has(ext)) {
@@ -310,7 +312,8 @@ function DigitalTwinContent() {
       return;
     }
 
-    setLastFile({ file, kind });
+    const idemKey = retryKey || makeIdempotencyKey('cad-upload');
+    setLastFile({ file, kind, idempotencyKey: idemKey });
     setUploadError(null);
     setUploadSuccess(null);
     setUploadProgress(0);
@@ -321,7 +324,8 @@ function DigitalTwinContent() {
         kind,
         activeJob?.id,
         (pct) => setUploadProgress(pct),
-        unitSystem
+        unitSystem,
+        idemKey
       );
       setUploadProgress(null);
       setUploadSuccess(
@@ -381,6 +385,7 @@ function DigitalTwinContent() {
         inspection_setup: fromSetup,
       }),
     onSuccess: (insp) => {
+      setCompareError(null);
       setSetupError(null);
       setShowInspectionSetup(false);
       void queryClient.invalidateQueries({ queryKey: ['dt-inspections'] });
@@ -388,7 +393,7 @@ function DigitalTwinContent() {
     },
     onError: (err) => {
       const msg = err instanceof Error ? err.message : 'Comparison failed.';
-      setUploadError(msg);
+      setCompareError(msg);
       setSetupError(msg);
     },
   });
@@ -606,7 +611,11 @@ function DigitalTwinContent() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
           <span>{uploadError}</span>
           {lastFile && (
-            <Button size="sm" variant="outline" onClick={() => void handleFileUpload(lastFile.file, lastFile.kind)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void handleFileUpload(lastFile.file, lastFile.kind, lastFile.idempotencyKey)}
+            >
               Retry Upload
             </Button>
           )}
@@ -761,7 +770,11 @@ function DigitalTwinContent() {
               </Pill>
             </div>
 
-            {jobs.length === 0 ? (
+            {jobsQuery.isError ? (
+              <div className="rounded-lg border border-[#d65c74]/40 bg-[#441320]/60 p-3 text-[12px] text-[#f4a5b4]">
+                Failed to load jewellery jobs: {jobsQuery.error instanceof Error ? jobsQuery.error.message : 'Request error'}
+              </div>
+            ) : jobs.length === 0 ? (
               <div className="rounded-lg border border-white/[0.08] bg-white/[0.02] p-3 text-[12px] text-[#98938a]">
                 No jewellery jobs available yet.
               </div>
@@ -933,11 +946,29 @@ function DigitalTwinContent() {
               </div>
             ))}
 
+            {compareError && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#d65c74]/40 bg-[#441320]/60 px-3 py-2 text-[11px] text-[#f4a5b4]">
+                <span>{compareError}</span>
+                {activeCad?.status === 'READY' && (
+                  <button
+                    type="button"
+                    onClick={() => compareMutation.mutate(false)}
+                    className="shrink-0 underline hover:text-white"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
             {canUpload && (
               <Button
                 className="w-full"
                 disabled={!activeCad || activeCad.status !== 'READY' || compareMutation.isPending}
-                onClick={() => compareMutation.mutate(false)}
+                onClick={() => {
+                  setCompareError(null);
+                  compareMutation.mutate(false);
+                }}
               >
                 <Scale size={14} />{' '}
                 {compareMutation.isPending ? 'Computing Three-Lock...' : 'Run Three-Lock Check'}
@@ -1045,6 +1076,15 @@ function DigitalTwinContent() {
                   </label>
                 </div>
               </div>
+              {activeCad &&
+                activeAsMade &&
+                activeCad.metadata?.file_sha256 &&
+                activeAsMade.metadata?.file_sha256 &&
+                activeCad.metadata.file_sha256 === activeAsMade.metadata.file_sha256 && (
+                  <div className="rounded-lg border border-[#d4af37]/40 bg-[#d4af37]/10 px-3 py-2 text-[11px] text-[#f4e2a8]">
+                    Both models have the exact same file hash (identical geometry). Comparing them will validly show 0.0000 mm deviation — upload an independent As-Made scan for manufacturing verification.
+                  </div>
+                )}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <label className="text-[11px] text-[#98938a]">
                   Dimensional Tolerance (±mm)

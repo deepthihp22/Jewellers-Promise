@@ -45,9 +45,19 @@ def _b64url_encode(data: bytes) -> str:
 
 def _get_signing_secret() -> bytes:
     settings = get_settings()
-    if settings.auth_token_secret:
-        return settings.auth_token_secret.encode("utf-8")
-    # Ephemeral server-process secret if unset; never hardcoded in client
+    if settings.auth_token_secret.strip():
+        return settings.auth_token_secret.strip().encode("utf-8")
+    # Derive a deterministic server-side secret from persistent configured secrets
+    # so container restarts or multi-worker deployments never invalidate valid JWTs.
+    for candidate in (
+        settings.supabase_jwt_secret,
+        settings.supabase_service_role_key,
+        settings.ed25519_private_key_b64,
+    ):
+        cleaned = (candidate or "").strip()
+        if cleaned:
+            return hashlib.sha256(f"tolatwin-shop-auth-v1:{cleaned}".encode("utf-8")).digest()
+    # Local single-node fallback when no cloud secrets are configured
     secret_file = settings.data_dir / "keys" / "auth_hmac.secret"
     secret_file.parent.mkdir(parents=True, exist_ok=True)
     if secret_file.exists():

@@ -44,6 +44,53 @@ def store_private_evidence_file(
     return local_path, bucket, object_key
 
 
+def upload_private_object(object_key: str, content: bytes, mime_type: str = "application/octet-stream") -> None:
+    """Upload bytes to private Supabase Storage when configured."""
+    settings = get_settings()
+    if not settings.supabase_configured:
+        return
+    bucket = settings.supabase_storage_bucket or "jewelers-evidence"
+    url = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/{bucket}/{object_key}"
+    headers = {
+        "Authorization": f"Bearer {settings.supabase_service_role_key}",
+        "apikey": settings.supabase_service_role_key,
+        "Content-Type": mime_type,
+        "x-upsert": "true",
+    }
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.post(url, content=content, headers=headers)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Supabase Storage upload rejected ({resp.status_code}).")
+    except httpx.HTTPError as exc:
+        raise RuntimeError("Failed to upload object to private storage.") from exc
+
+
+def ensure_local_from_private_storage(local_path: Path, object_key: str) -> bool:
+    """Return True if local_path exists or was restored from private Supabase Storage."""
+    if local_path.exists():
+        return True
+    settings = get_settings()
+    if not settings.supabase_configured or not object_key:
+        return False
+    bucket = settings.supabase_storage_bucket or "jewelers-evidence"
+    url = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/authenticated/{bucket}/{object_key}"
+    headers = {
+        "Authorization": f"Bearer {settings.supabase_service_role_key}",
+        "apikey": settings.supabase_service_role_key,
+    }
+    try:
+        with httpx.Client(timeout=30.0) as client:
+            resp = client.get(url, headers=headers)
+            if resp.status_code == 200 and resp.content:
+                local_path.parent.mkdir(parents=True, exist_ok=True)
+                local_path.write_bytes(resp.content)
+                return True
+    except httpx.HTTPError:
+        return False
+    return False
+
+
 def fetch_private_evidence_bytes(storage_bucket: str, storage_path: str, local_path: str) -> Optional[bytes]:
     """Read evidence bytes from local storage or private Supabase Storage."""
     path = Path(local_path)

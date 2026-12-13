@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Literal, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -23,7 +23,12 @@ from app.services.cad_pipeline import (
 )
 from app.services.ledger import LedgerService
 from app.services.ledger_stub import Phase1LedgerStub, get_ledger_service
-from app.services.storage_service import fetch_private_evidence_bytes, store_private_evidence_file
+from app.services.storage_service import (
+    ensure_local_from_private_storage,
+    fetch_private_evidence_bytes,
+    store_private_evidence_file,
+    upload_private_object,
+)
 
 router = APIRouter(prefix="/digital-twin", tags=["3D Digital Twin"])
 
@@ -71,17 +76,43 @@ def _process_cad_background(
     glb_path_str: str,
     ext: str,
     unit_system: str,
+    content_type: str = "application/octet-stream",
 ) -> None:
     repo = get_repository()
     now = datetime.now(timezone.utc).isoformat()
     repo.update_cad_model(store_id, model_id, {"status": "PROCESSING", "updated_at": now})
     try:
+        orig_path = Path(original_path_str)
+        try:
+            if orig_path.exists():
+                upload_private_object(
+                    f"{store_id}/digital_twin/{model_id}/original{ext}",
+                    orig_path.read_bytes(),
+                    content_type,
+                )
+        except Exception:
+            pass
         meta = convert_cad_file_to_glb(
-            Path(original_path_str),
+            orig_path,
             Path(glb_path_str),
             ext,
             unit_system=unit_system,
         )
+        existing = repo.get_cad_model(store_id, model_id) or {}
+        existing_meta = existing.get("metadata") or {}
+        if existing_meta.get("file_sha256"):
+            meta["file_sha256"] = existing_meta["file_sha256"]
+        if existing_meta.get("idempotency_key"):
+            meta["idempotency_key"] = existing_meta["idempotency_key"]
+        try:
+            glb_bytes = Path(glb_path_str).read_bytes()
+            upload_private_object(
+                f"{store_id}/digital_twin/{model_id}/model.glb",
+                glb_bytes,
+                "model/gltf-binary",
+            )
+        except Exception:
+            pass
         repo.update_cad_model(
             store_id,
             model_id,
@@ -112,6 +143,7 @@ async def upload_cad_model(
     role_kind: Literal["CAD_MASTER", "AS_MADE"] = Form("CAD_MASTER"),
     unit_system: Literal["mm", "cm", "in"] = Form("mm"),
     job_id: Optional[str] = Form(None),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar")),
     repo: BaseRepository = Depends(get_repository),
 ):
@@ -144,6 +176,17 @@ async def upload_cad_model(
             detail="CAD file exceeds 50 MB upload limit.",
         )
 
+    file_hash = sha256_hex(content)
+    idem_key = (idempotency_key or "").strip() or None
+    if idem_key:
+        for existing in repo.list_cad_models(principal.store_id, job_id=job_id, role_kind=role_kind):
+            existing_meta = existing.get("metadata") or {}
+            if (
+                existing_meta.get("idempotency_key") == idem_key
+                and existing_meta.get("file_sha256") == file_hash
+            ):
+                return existing
+
     settings = get_settings()
     model_id = str(uuid4())
     model_dir = settings.uploads_dir / principal.store_id / "digital_twin" / model_id
@@ -153,6 +196,17 @@ async def upload_cad_model(
     original_path.write_bytes(content)
 
     now = datetime.now(timezone.utc).isoformat()
+    meta_dict: Dict[str, Any] = {
+        "unit_system": unit_system,
+        "file_sha256": file_hash,
+        "dimensions_mm": None,
+        "volume_cm3": None,
+        "surface_area_mm2": None,
+        "vertex_count": None,
+        "triangle_count": None,
+    }
+    if idem_key:
+        meta_dict["idempotency_key"] = idem_key
     record = {
         "id": model_id,
         "store_id": principal.store_id,
@@ -165,16 +219,7 @@ async def upload_cad_model(
         "file_size_bytes": len(content),
         "status": "QUEUED",
         "error_message": None,
-        "metadata_json": json.dumps(
-            {
-                "unit_system": unit_system,
-                "dimensions_mm": None,
-                "volume_cm3": None,
-                "surface_area_mm2": None,
-                "vertex_count": None,
-                "triangle_count": None,
-            }
-        ),
+        "metadata_json": json.dumps(meta_dict),
         "uploaded_by": principal.user_id,
         "created_at": now,
         "updated_at": now,
@@ -201,6 +246,7 @@ async def upload_cad_model(
         str(glb_path),
         ext,
         unit_system,
+        file.content_type or "application/octet-stream",
     )
     return created
 
@@ -240,8 +286,21 @@ def download_model_glb(
     if model["status"] != "READY" or not model.get("glb_path"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Converted GLB model is not ready yet.")
     path = Path(model["glb_path"])
-    if not path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Converted GLB file missing on storage.")
+    if not ensure_local_from_private_storage(path, f"{principal.store_id}/digital_twin/{model_id}/model.glb"):
+        # Attempt on-demand re-conversion if original CAD exists locally or in Supabase Storage
+        orig_path = Path(model.get("original_path") or "")
+        ext = f".{str(model.get('original_format') or '').lower()}"
+        unit_sys = ((model.get("metadata") or {}).get("unit_system")) or "mm"
+        if ensure_local_from_private_storage(orig_path, f"{principal.store_id}/digital_twin/{model_id}/original{ext}"):
+            try:
+                convert_cad_file_to_glb(orig_path, path, ext, unit_system=unit_sys)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Converted GLB file missing on storage.",
+                ) from exc
+        else:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Converted GLB file missing on storage.")
     return FileResponse(path, media_type="model/gltf-binary", filename=f"{model_id}.glb")
 
 
@@ -379,6 +438,12 @@ def run_comparison(
     if body.job_id and not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job card not found in this store.")
 
+    if body.as_made_model_id and body.as_made_model_id == body.cad_model_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="CAD Master and As-Made scan cannot reference the exact same model ID.",
+        )
+
     as_made_model = (
         repo.get_cad_model(principal.store_id, body.as_made_model_id) if body.as_made_model_id else None
     )
@@ -410,6 +475,14 @@ def run_comparison(
 
     # 1. SHAPE LOCK
     if as_made_model:
+        ensure_local_from_private_storage(
+            Path(cad_model["glb_path"]),
+            f"{principal.store_id}/digital_twin/{cad_model['id']}/model.glb",
+        )
+        ensure_local_from_private_storage(
+            Path(as_made_model["glb_path"]),
+            f"{principal.store_id}/digital_twin/{as_made_model['id']}/model.glb",
+        )
         heatmap_out = (
             settings.uploads_dir / principal.store_id / "digital_twin" / "inspections" / f"{inspection_id}_heatmap.glb"
         )
@@ -419,7 +492,24 @@ def run_comparison(
             heatmap_out,
             body.tolerance_mm,
         )
+        try:
+            upload_private_object(
+                f"{principal.store_id}/digital_twin/inspections/{inspection_id}_heatmap.glb",
+                heatmap_path.read_bytes(),
+                "model/gltf-binary",
+            )
+        except Exception:
+            pass
         max_dev = deviation["max_deviation_mm"]
+        cad_hash = (cad_model.get("metadata") or {}).get("file_sha256")
+        scan_hash = (as_made_model.get("metadata") or {}).get("file_sha256")
+        identical_file_note = (
+            " Warning: CAD Master and As-Made uploads have identical file hashes (0.0000 mm). Verify a distinct As-Made scan was selected."
+            if (cad_hash and scan_hash and cad_hash == scan_hash)
+            else ""
+        )
+        if identical_file_note:
+            deviation["limitations"] = f"{deviation.get('limitations', '')}{identical_file_note}".strip()
         shape_status = "PASS" if max_dev <= body.tolerance_mm else "FAIL"
         shape_lock = {
             "lock_name": "Shape Lock",
@@ -429,7 +519,7 @@ def run_comparison(
             "expected_value": f"<= {body.tolerance_mm:.2f} mm",
             "explanation": (
                 f"CAD Master ({cad_model['original_filename']}) vs As-Made ({as_made_model['original_filename']}): "
-                f"{deviation['within_tolerance_pct']:.1f}% of vertices within ±{body.tolerance_mm:.2f} mm ({deviation['alignment_method']})."
+                f"{deviation['within_tolerance_pct']:.1f}% of vertices within ±{body.tolerance_mm:.2f} mm ({deviation['alignment_method']}).{identical_file_note}"
             ),
         }
     else:
@@ -450,6 +540,7 @@ def run_comparison(
     cad_vol_cm3 = meta.get("volume_cm3")
 
     if not is_watertight or not is_winding or degenerate_faces > 0 or cad_vol_cm3 is None:
+        diag = meta.get("mesh_diagnostics") or ""
         volume_lock = {
             "lock_name": "Volume Lock",
             "status": "INVALID_MESH",
@@ -459,6 +550,7 @@ def run_comparison(
             "explanation": (
                 f"Watertight: {is_watertight}, Winding consistent: {is_winding}, "
                 f"Degenerate faces: {degenerate_faces}. Enclosed volume cannot be certified."
+                + (f" {diag}" if diag else "")
             ),
         }
     elif body.expected_volume_cm3 is not None:
@@ -655,6 +747,8 @@ def download_heatmap_glb(
     if not insp or not insp.get("heatmap_glb_path"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Heatmap GLB not found for this inspection.")
     path = Path(insp["heatmap_glb_path"])
-    if not path.exists():
+    if not ensure_local_from_private_storage(
+        path, f"{principal.store_id}/digital_twin/inspections/{inspection_id}_heatmap.glb"
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Heatmap file missing on storage.")
     return FileResponse(path, media_type="model/gltf-binary", filename=f"{inspection_id}_heatmap.glb")

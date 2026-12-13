@@ -639,7 +639,8 @@ export async function uploadCadModelApi(
     roleKind: CadRoleKind,
     jobId?: string,
     onProgress?: (pct: number) => void,
-    unitSystem: 'mm' | 'cm' | 'in' = 'mm'
+    unitSystem: 'mm' | 'cm' | 'in' = 'mm',
+    idempotencyKey?: string
   ): Promise<CadModelRecord> {
     const form = new FormData();
     form.append('file', file);
@@ -652,6 +653,9 @@ export async function uploadCadModelApi(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${baseUrl}/digital-twin/models/upload`);
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    if (idempotencyKey) {
+      xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
+    }
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && onProgress) {
         onProgress(Math.round((evt.loaded / evt.total) * 100));
