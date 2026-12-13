@@ -1,6 +1,7 @@
 """3D Digital Twin CAD Upload, Conversion & Three-Lock Comparison router (/api/v1/digital-twin/*)."""
 
 from datetime import datetime, timezone
+import gc
 import json
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
@@ -124,6 +125,16 @@ def _process_cad_background(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+    except MemoryError:
+        repo.update_cad_model(
+            store_id,
+            model_id,
+            {
+                "status": "FAILED",
+                "error_message": "Insufficient server memory to process this CAD file. Try a lower-resolution export or increase backend RAM.",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
     except Exception as exc:
         repo.update_cad_model(
             store_id,
@@ -134,6 +145,8 @@ def _process_cad_background(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+    finally:
+        gc.collect()
 
 
 @router.post("/models/upload", status_code=status.HTTP_202_ACCEPTED)

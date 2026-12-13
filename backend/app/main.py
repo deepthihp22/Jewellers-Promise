@@ -88,6 +88,13 @@ def create_app() -> FastAPI:
             content={"detail": str(exc), "error_code": "VALIDATION_ERROR"},
         )
 
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, _exc: Exception):
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error. Please retry.", "error_code": "INTERNAL_ERROR"},
+        )
+
     # Operational endpoints
     @app.get("/health")
     def health():

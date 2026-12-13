@@ -1,9 +1,12 @@
 """Real 3D CAD Conversion, Mesh Validation & Geometric Deviation Pipeline."""
 
+import gc
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components as csgraph_connected_components
 from scipy.spatial import cKDTree
 import trimesh
 
@@ -115,28 +118,48 @@ def _scene_to_merged_mesh(scene: trimesh.Scene) -> trimesh.Trimesh:
     return trimesh.util.concatenate(meshes)
 
 
+def _count_connected_components(mesh: trimesh.Trimesh) -> int:
+    """Count connected vertex components using scipy sparse graph (low memory vs mesh.split())."""
+    n_verts = len(mesh.vertices)
+    if n_verts == 0 or len(mesh.faces) == 0:
+        return 0
+    try:
+        edges = mesh.edges_unique
+        if len(edges) == 0:
+            return n_verts
+        data = np.ones(len(edges), dtype=np.int8)
+        adj = csr_matrix((data, (edges[:, 0], edges[:, 1])), shape=(n_verts, n_verts))
+        n_comp, _ = csgraph_connected_components(adj, directed=False)
+        return int(n_comp)
+    except Exception:
+        return 1
+
+
 def _count_edge_topology(mesh: trimesh.Trimesh) -> Tuple[int, int]:
     """Count open boundary edges (count==1) and non-manifold edges (count>2) in one pass."""
     if len(mesh.faces) == 0:
         return 0, 0
+    # Use uint64 packing when vertex count fits in 32 bits for much lower memory than np.unique(axis=0)
+    n_verts = len(mesh.vertices)
     edges = np.sort(mesh.edges, axis=1)
-    _, counts = np.unique(edges, axis=0, return_counts=True)
+    if n_verts < (1 << 31):
+        packed = (edges[:, 0].astype(np.uint64) << np.uint64(32)) | edges[:, 1].astype(np.uint64)
+        _, counts = np.unique(packed, return_counts=True)
+    else:
+        _, counts = np.unique(edges, axis=0, return_counts=True)
     boundary = int(np.sum(counts == 1))
     non_manifold = int(np.sum(counts > 2))
     return boundary, non_manifold
 
 
-def _validate_and_repair_mesh(mesh: trimesh.Trimesh) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+def _validate_and_repair_mesh(mesh: trimesh.Trimesh, mutate_in_place: bool = False) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
     """Inspect mesh topology, attempt conservative repair if needed, and re-verify watertightness."""
     raw_areas = mesh.area_faces
     raw_degenerate = int(np.sum(raw_areas <= 1e-12)) if raw_areas is not None else 0
     raw_watertight = bool(mesh.is_watertight)
     raw_winding = bool(mesh.is_winding_consistent)
     raw_boundary, raw_non_manifold = _count_edge_topology(mesh)
-    try:
-        components = len(mesh.split(only_watertight=False))
-    except Exception:
-        components = 1
+    components = _count_connected_components(mesh)
 
     if raw_watertight and raw_winding and raw_degenerate == 0 and float(abs(mesh.volume)) > 0:
         return mesh, {
@@ -152,8 +175,8 @@ def _validate_and_repair_mesh(mesh: trimesh.Trimesh) -> Tuple[trimesh.Trimesh, D
             "mesh_diagnostics": "Mesh is watertight and winding-consistent without repair.",
         }
 
-    # Attempt conservative non-destructive repair on a copy
-    repaired = mesh.copy()
+    # Attempt conservative non-destructive repair
+    repaired = mesh if mutate_in_place else mesh.copy()
     actions: List[str] = []
     try:
         before_verts = len(repaired.vertices)
@@ -254,16 +277,30 @@ def convert_cad_file_to_glb(
         scene = scene.copy()
         scene.apply_scale(scale_mm)
 
+    single_geom = len(scene.geometry) == 1
     merged_raw = _scene_to_merged_mesh(scene)
     if len(merged_raw.vertices) == 0 or len(merged_raw.faces) == 0:
         raise ValueError("Mesh has zero vertices or faces.")
 
-    merged, topo = _validate_and_repair_mesh(merged_raw)
+    # Export GLB before mutating/repairing if we mutate in place, to keep peak RAM low
+    glb_path.parent.mkdir(parents=True, exist_ok=True)
+    with glb_path.open("wb") as f:
+        scene.export(file_obj=f, file_type="glb")
+
+    total_vertices = int(sum(len(g.vertices) for g in scene.geometry.values() if hasattr(g, "vertices")))
+    total_faces = int(sum(len(g.faces) for g in scene.geometry.values() if hasattr(g, "faces")))
+    component_count = len(scene.geometry)
+    component_names = list(scene.geometry.keys())[:50]
+    source_units = getattr(scene, "units", None) or unit_system.lower()
+
+    if single_geom:
+        del scene
+        gc.collect()
+
+    merged, topo = _validate_and_repair_mesh(merged_raw, mutate_in_place=single_geom)
     degenerate_faces = int(topo["degenerate_faces"])
 
     extents = merged.extents if merged.extents is not None else np.array([0.0, 0.0, 0.0])
-    total_vertices = int(sum(len(g.vertices) for g in scene.geometry.values() if hasattr(g, "vertices")))
-    total_faces = int(sum(len(g.faces) for g in scene.geometry.values() if hasattr(g, "faces")))
 
     is_watertight = bool(topo["is_watertight"])
     is_winding_consistent = bool(topo["is_winding_consistent"])
@@ -274,11 +311,6 @@ def convert_cad_file_to_glb(
         else None
     )
     surface_area_mm2 = round(float(merged.area), 3) if merged.area is not None else None
-    source_units = getattr(scene, "units", None) or unit_system.lower()
-
-    glb_path.parent.mkdir(parents=True, exist_ok=True)
-    glb_bytes = scene.export(file_type="glb")
-    glb_path.write_bytes(glb_bytes)
 
     return {
         "unit_system": unit_system.lower(),
@@ -303,8 +335,8 @@ def convert_cad_file_to_glb(
         "mesh_valid": bool(is_watertight and is_winding_consistent and degenerate_faces == 0),
         "vertex_count": total_vertices,
         "triangle_count": total_faces,
-        "component_count": len(scene.geometry),
-        "components": list(scene.geometry.keys())[:50],
+        "component_count": component_count,
+        "components": component_names,
         "unit_note": f"Interpreted source coordinates as {unit_system.lower()} and normalized to millimetres (mm).",
     }
 

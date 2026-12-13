@@ -126,6 +126,8 @@ function DigitalTwinContent() {
   const [glbLoading, setGlbLoading] = useState(false);
   const [glbError, setGlbError] = useState<string | null>(null);
   const [measuredFallback, setMeasuredFallback] = useState<ClientGeometryStats | null>(null);
+  const pollStartRef = useRef<number | null>(null);
+  const [pollTimedOut, setPollTimedOut] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !principal?.store_id) return;
@@ -147,11 +149,41 @@ function DigitalTwinContent() {
     queryFn: () => fetchCadModels(token!),
     enabled: Boolean(token),
     refetchInterval: (query) => {
+      if (query.state.status === 'error' || query.state.errorUpdateCount >= 3) {
+        return false;
+      }
       const items = query.state.data?.items || [];
-      return items.some((m) => m.status === 'QUEUED' || m.status === 'PROCESSING') ? 1500 : false;
+      const hasPending = items.some((m) => m.status === 'QUEUED' || m.status === 'PROCESSING');
+      if (!hasPending) {
+        pollStartRef.current = null;
+        return false;
+      }
+      if (pollStartRef.current === null) {
+        pollStartRef.current = Date.now();
+      }
+      if (Date.now() - pollStartRef.current > 180_000) {
+        return false;
+      }
+      return 2000;
     },
     retry: 0,
   });
+
+  useEffect(() => {
+    const items = modelsQuery.data?.items || [];
+    const hasPending = items.some((m) => m.status === 'QUEUED' || m.status === 'PROCESSING');
+    if (!hasPending) {
+      pollStartRef.current = null;
+      setPollTimedOut(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (pollStartRef.current !== null && Date.now() - pollStartRef.current > 180_000) {
+        setPollTimedOut(true);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [modelsQuery.data]);
 
   const inspectionsQuery = useQuery({
     queryKey: ['dt-inspections', token, selectedJobId],
@@ -622,9 +654,47 @@ function DigitalTwinContent() {
         </div>
       )}
 
-      {activeCad && (activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING') && (
-        <div className="rounded-xl border border-[#d4af37]/40 bg-[#d4af37]/10 p-3.5 text-[12px] text-[#f4e2a8]">
-          Processing geometry for <b>{activeCad.original_filename}</b> ({activeCad.status})...
+      {modelsQuery.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
+          <span>
+            Unable to load CAD models from the backend:{' '}
+            {modelsQuery.error instanceof Error ? modelsQuery.error.message : 'Service temporarily unavailable.'}
+            {' '}Your session has been preserved.
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              pollStartRef.current = Date.now();
+              setPollTimedOut(false);
+              void modelsQuery.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {activeCad && (activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING') && !modelsQuery.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d4af37]/40 bg-[#d4af37]/10 p-3.5 text-[12px] text-[#f4e2a8]">
+          <span>
+            {pollTimedOut
+              ? `Geometry processing for ${activeCad.original_filename} is taking longer than expected. Click Check Status to refresh.`
+              : `Processing geometry for ${activeCad.original_filename} (${activeCad.status})...`}
+          </span>
+          {pollTimedOut && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                pollStartRef.current = Date.now();
+                setPollTimedOut(false);
+                void modelsQuery.refetch();
+              }}
+            >
+              Check Status
+            </Button>
+          )}
         </div>
       )}
       {activeCad && activeCad.status === 'FAILED' && (

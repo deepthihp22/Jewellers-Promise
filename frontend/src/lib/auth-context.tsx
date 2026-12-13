@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { fetchMe, loginShopApi, logoutShopApi, registerShopApi, setMyPin } from './api';
+import { ApiError, fetchMe, loginShopApi, logoutShopApi, registerShopApi, setMyPin } from './api';
 import { AuthPrincipal, UserRole } from './types';
 
 const TOKEN_STORAGE_KEY = 'jp_auth_token';
@@ -125,20 +125,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     async function restoreSession() {
       setIsAuthenticating(true);
-      try {
-        const savedToken =
-          typeof window !== 'undefined' ? window.sessionStorage.getItem(TOKEN_STORAGE_KEY) : null;
-        if (!savedToken) {
-          if (!cancelled) setIsAuthenticating(false);
-          return;
+      const savedToken =
+        typeof window !== 'undefined' ? window.sessionStorage.getItem(TOKEN_STORAGE_KEY) : null;
+      const savedPrincipalRaw =
+        typeof window !== 'undefined' ? window.sessionStorage.getItem(PRINCIPAL_STORAGE_KEY) : null;
+      let savedPrincipal: AuthPrincipal | null = null;
+      if (savedPrincipalRaw) {
+        try {
+          savedPrincipal = JSON.parse(savedPrincipalRaw) as AuthPrincipal;
+        } catch {
+          savedPrincipal = null;
         }
+      }
+      if (!savedToken) {
+        if (!cancelled) setIsAuthenticating(false);
+        return;
+      }
+      try {
         const me = await fetchMe(savedToken);
         if (!cancelled) {
           persistSession(savedToken, me);
+          setAuthError(null);
         }
-      } catch {
-        if (!cancelled) {
+      } catch (err) {
+        if (cancelled) return;
+        // Only clear session when the backend explicitly rejects the token as 401 Unauthorized.
+        // Transient 502/500/CORS/network errors during backend restarts must NOT log out the shopkeeper.
+        if (err instanceof ApiError && err.status === 401) {
           persistSession(null, null);
+        } else if (savedPrincipal) {
+          setToken(savedToken);
+          setPrincipal(savedPrincipal);
+          setAuthError('Unable to reach backend to refresh session. Your session is preserved.');
         }
       } finally {
         if (!cancelled) setIsAuthenticating(false);
