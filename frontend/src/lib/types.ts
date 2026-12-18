@@ -248,6 +248,10 @@ export interface CadModelRecord {
     source_units?: string;
     dimensions_mm?: { x?: number | null; y?: number | null; z?: number | null } | null;
     volume_cm3?: number | null;
+    estimated_volume_cm3?: number | null;
+    volume_method?: 'EXACT' | 'REPAIRED' | 'ESTIMATED' | 'UNAVAILABLE';
+    volume_confidence?: 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE';
+    is_example?: boolean;
     surface_area_mm2?: number | null;
     is_watertight?: boolean;
     is_winding_consistent?: boolean;

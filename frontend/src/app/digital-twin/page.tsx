@@ -27,6 +27,7 @@ import {
   fetchDigitalTwinDocuments,
   fetchDigitalTwinInspections,
   fetchJobs,
+  loadExampleCadModelsApi,
   makeIdempotencyKey,
   retryCadModelApi,
   runDigitalTwinCompareApi,
@@ -203,16 +204,17 @@ function DigitalTwinContent() {
 
   const jobs = jobsQuery.data?.items || [];
   const allModels = modelsQuery.data?.items || [];
-  const cadModels = allModels.filter((m) => m.role_kind === 'CAD_MASTER');
-  const asMadeModels = allModels.filter((m) => m.role_kind === 'AS_MADE');
+  const realCadModels = allModels.filter((m) => m.role_kind === 'CAD_MASTER' && !m.metadata?.is_example);
+  const realAsMadeModels = allModels.filter((m) => m.role_kind === 'AS_MADE' && !m.metadata?.is_example);
 
   const activeJob = jobs.find((j) => j.id === selectedJobId) || jobs[0] || null;
   const activeCad =
-    cadModels.find((m) => m.id === selectedCadId) ||
-    cadModels.find((m) => m.status === 'READY') ||
-    cadModels[0] ||
+    allModels.find((m) => m.id === selectedCadId && m.role_kind === 'CAD_MASTER') ||
+    realCadModels.find((m) => m.status === 'READY') ||
+    realCadModels[0] ||
     null;
-  const activeAsMade = asMadeModels.find((m) => m.id === selectedAsMadeId) || null;
+  const activeAsMade = allModels.find((m) => m.id === selectedAsMadeId && m.role_kind === 'AS_MADE') || null;
+  const isExampleActive = Boolean(activeCad?.metadata?.is_example || activeAsMade?.metadata?.is_example);
   const activeCadId = activeCad?.id || null;
   const activeCadStatus = activeCad?.status || null;
   const activeAsMadeId = activeAsMade?.id || null;
@@ -378,6 +380,67 @@ function DigitalTwinContent() {
       setUploadError(err instanceof Error ? err.message : 'CAD upload failed.');
     }
   };
+
+  const loadExampleMutation = useMutation({
+    mutationFn: (roleKind: 'BOTH' | 'CAD_MASTER' | 'AS_MADE') =>
+      loadExampleCadModelsApi(token!, roleKind),
+    onSuccess: async (res, roleKind) => {
+      setUploadError(null);
+      const defs = res.inspection_defaults;
+      if (defs) {
+        setToleranceMm(defs.tolerance_mm);
+        setExpectedVolumeCm3(String(defs.expected_volume_cm3));
+        setPermittedVolDevPct(defs.permitted_volume_deviation_pct);
+        setExpectedMetalType(defs.expected_metal_type);
+        setExpectedPurity(defs.expected_purity);
+        setAlloyCode(defs.alloy_code);
+        setMeasuredMassG(String(defs.measured_mass_g));
+      }
+      const exCad = res.models.CAD_MASTER;
+      const exAsMade = res.models.AS_MADE;
+      if (exCad) {
+        setSelectedCadId(exCad.id);
+      }
+      if (exAsMade) {
+        setSelectedAsMadeId(exAsMade.id);
+      }
+      await queryClient.invalidateQueries({ queryKey: ['dt-models'] });
+
+      if (roleKind === 'BOTH' && exCad && exAsMade && defs) {
+        try {
+          await runDigitalTwinCompareApi(token!, {
+            cad_model_id: exCad.id,
+            as_made_model_id: exAsMade.id,
+            tolerance_mm: defs.tolerance_mm,
+            alloy_code: defs.alloy_code,
+            measured_mass_g: defs.measured_mass_g,
+            expected_volume_cm3: defs.expected_volume_cm3,
+            permitted_volume_deviation_pct: defs.permitted_volume_deviation_pct,
+            expected_metal_type: defs.expected_metal_type,
+            expected_purity: defs.expected_purity,
+            inspection_setup: true,
+          });
+          await queryClient.invalidateQueries({ queryKey: ['dt-inspections'] });
+          setViewMode('heatmap');
+          setUploadSuccess(
+            'Example CAD Master & As-Made Scan loaded, compared, and deviation heatmap generated.'
+          );
+        } catch (err) {
+          setViewMode('3d');
+          setUploadError(err instanceof Error ? err.message : 'Example comparison failed.');
+        }
+      } else if (roleKind === 'AS_MADE') {
+        setViewMode('as_made');
+        setUploadSuccess('Example As-Made Scan loaded.');
+      } else {
+        setViewMode('3d');
+        setUploadSuccess('Example CAD Master loaded.');
+      }
+    },
+    onError: (err) => {
+      setUploadError(err instanceof Error ? err.message : 'Unable to load example models.');
+    },
+  });
 
   const handleEvidenceRemove = async (docId: string, kind: DigitalTwinDocumentKind) => {
     if (!token) return;
@@ -844,14 +907,17 @@ function DigitalTwinContent() {
 
           <div className="atelier-surface grid gap-4 p-4 sm:grid-cols-2">
             <div>
-              <label className="eyebrow mb-1.5 block">CAD MASTER MODEL ({cadModels.length})</label>
+              <label className="eyebrow mb-1.5 block">CAD MASTER MODEL ({realCadModels.length})</label>
               <select
                 className="atelier-input py-1.5 text-[12px]"
-                value={activeCad?.id || ''}
+                value={activeCad && !activeCad.metadata?.is_example ? activeCad.id : ''}
                 onChange={(e) => setSelectedCadId(e.target.value)}
               >
-                {cadModels.length === 0 && <option value="">No CAD models uploaded</option>}
-                {cadModels.map((m) => (
+                {realCadModels.length === 0 && <option value="">No uploaded CAD models</option>}
+                {activeCad?.metadata?.is_example && (
+                  <option value="">Select an uploaded CAD model...</option>
+                )}
+                {realCadModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.original_filename} ({(m.file_size_bytes / 1024).toFixed(0)} KB · {m.status})
                   </option>
@@ -859,14 +925,14 @@ function DigitalTwinContent() {
               </select>
             </div>
             <div>
-              <label className="eyebrow mb-1.5 block">AS-MADE 3D SCAN ({asMadeModels.length})</label>
+              <label className="eyebrow mb-1.5 block">AS-MADE 3D SCAN ({realAsMadeModels.length})</label>
               <select
                 className="atelier-input py-1.5 text-[12px]"
-                value={activeAsMade?.id || ''}
+                value={activeAsMade && !activeAsMade.metadata?.is_example ? activeAsMade.id : ''}
                 onChange={(e) => setSelectedAsMadeId(e.target.value)}
               >
                 <option value="">None selected</option>
-                {asMadeModels.map((m) => (
+                {realAsMadeModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.original_filename} ({(m.file_size_bytes / 1024).toFixed(0)} KB · {m.status})
                   </option>
@@ -874,6 +940,111 @@ function DigitalTwinContent() {
               </select>
             </div>
           </div>
+
+          {canUpload && (
+            <div className="atelier-surface flex flex-wrap items-center justify-between gap-3 p-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="eyebrow text-[#e7cc78]">EXAMPLE JEWELLERY ASSETS</span>
+                  {isExampleActive && <Pill tone="gold">EXAMPLE ACTIVE</Pill>}
+                </div>
+                <p className="mt-1 text-[11px] text-[#98938a]">
+                  Separate from your shop&apos;s uploaded models. Loads a watertight ring pair with a real 0.55 mm shoulder deviation.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={loadExampleMutation.isPending}
+                  onClick={() => loadExampleMutation.mutate('BOTH')}
+                >
+                  {loadExampleMutation.isPending ? 'Loading & Comparing...' : 'Load Example Pair'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={loadExampleMutation.isPending}
+                  onClick={() => loadExampleMutation.mutate('CAD_MASTER')}
+                >
+                  Example CAD Master
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={loadExampleMutation.isPending}
+                  onClick={() => loadExampleMutation.mutate('AS_MADE')}
+                >
+                  Example As-Made Scan
+                </Button>
+                {isExampleActive && realCadModels.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      const firstReady = realCadModels.find((m) => m.status === 'READY') || realCadModels[0];
+                      setSelectedCadId(firstReady.id);
+                      setSelectedAsMadeId('');
+                      setViewMode('3d');
+                    }}
+                  >
+                    Switch to My Uploads
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {latestInspection && (() => {
+            const statuses = [shapeLock.status, volumeLock.status, metalLock.status];
+            const displayOutcome = statuses.includes('FAIL')
+              ? 'FAIL'
+              : statuses.includes('INVALID_MESH')
+                ? 'NEEDS_REPAIR'
+                : statuses.every((s) => s === 'PASS')
+                  ? 'PASS'
+                  : 'AWAITING_DATA';
+            const bannerClass =
+              displayOutcome === 'PASS'
+                ? 'border-[#3d9c72]/50 bg-[#123325]/60 text-[#7be0b1]'
+                : displayOutcome === 'FAIL'
+                  ? 'border-[#d65c74]/50 bg-[#441320]/65 text-[#f4a5b4]'
+                  : 'border-[#d4af37]/45 bg-[#2a2210]/65 text-[#f4e2a8]';
+            return (
+              <div className={`rounded-2xl border p-5 space-y-4 ${bannerClass}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-[0.2em] opacity-80">
+                      OVERALL INSPECTION RESULT
+                    </div>
+                    <div className="font-editorial text-[28px] font-semibold tracking-[-0.01em] text-white">
+                      {displayOutcome.replace(/_/g, ' ')}
+                    </div>
+                  </div>
+                  <div className="text-right font-mono text-[10px] opacity-80">
+                    <div>{new Date(latestInspection.created_at).toLocaleString()}</div>
+                    {activeCad && <div className="mt-0.5 text-[#c7c2b9]">{activeCad.original_filename}</div>}
+                  </div>
+                </div>
+                <div className="grid gap-3 md:grid-cols-3">
+                  {[shapeLock, volumeLock, metalLock].map((lock) => (
+                    <div
+                      key={`banner-${lock.lock_name}`}
+                      className="rounded-xl border border-white/10 bg-black/35 p-3 space-y-1 text-[#f5f3ee]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold">{lock.lock_name}</span>
+                        <Pill tone={lockTone(lock.status)}>{lock.status.replace(/_/g, ' ')}</Pill>
+                      </div>
+                      <div className="mono text-[11px] text-[#e7cc78]">{lock.measured_value}</div>
+                      <div className="text-[10px] text-[#98938a]">Expected: {lock.expected_value}</div>
+                      <div className="text-[10px] text-[#c7c2b9]">{lock.explanation}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Right: Job Card, Mesh Metadata & Three-Lock Check */}
@@ -964,14 +1135,16 @@ function DigitalTwinContent() {
                             <span className="mono">{activeCad.metadata.surface_area_mm2} mm²</span>
                           </div>
                         )}
-                        <div className="flex justify-between">
-                          <span className="text-[#8f8a81]">Watertight Volume</span>
-                          <span className="mono text-[#e7cc78]">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-[#8f8a81]">Volume</span>
+                          <span className="mono text-right text-[#e7cc78]">
                             {activeCad.metadata?.volume_cm3 != null
-                              ? `${activeCad.metadata.volume_cm3} cm³`
-                              : activeCad.metadata
-                                ? 'Open Mesh (Invalid)'
-                                : 'Awaiting Data'}
+                              ? `${activeCad.metadata.volume_cm3} cm³ (${activeCad.metadata.volume_method || 'EXACT'})`
+                              : activeCad.metadata?.estimated_volume_cm3 != null
+                                ? `~${activeCad.metadata.estimated_volume_cm3} cm³ (ESTIMATED)`
+                                : activeCad.metadata
+                                  ? 'Open Mesh (Uncertified)'
+                                  : 'Awaiting Data'}
                           </span>
                         </div>
                       </>

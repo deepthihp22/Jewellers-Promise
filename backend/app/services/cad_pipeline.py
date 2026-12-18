@@ -304,12 +304,50 @@ def convert_cad_file_to_glb(
 
     is_watertight = bool(topo["is_watertight"])
     is_winding_consistent = bool(topo["is_winding_consistent"])
-    # Volume is ONLY reported when the mesh is watertight and winding-consistent
-    volume_cm3 = (
-        round(float(abs(merged.volume)) / 1000.0, 4)
-        if (is_watertight and is_winding_consistent and degenerate_faces == 0 and float(abs(merged.volume)) > 0)
-        else None
-    )
+    repaired = bool(topo["repaired"])
+
+    # Volume calculation hierarchy:
+    # 1. EXACT: watertight, winding-consistent, 0 degenerate faces without repair
+    # 2. REPAIRED: watertight, winding-consistent, 0 degenerate faces after conservative repair
+    # 3. ESTIMATED: signed/voxel approximation for open meshes (clearly flagged as non-certified)
+    # 4. UNAVAILABLE: geometry too small/degenerate to estimate
+    volume_cm3 = None
+    estimated_volume_cm3 = None
+    volume_method = "UNAVAILABLE"
+    volume_confidence = "NONE"
+
+    if is_watertight and is_winding_consistent and degenerate_faces == 0:
+        raw_vol_mm3 = float(abs(merged.volume))
+        if raw_vol_mm3 > 0:
+            volume_cm3 = round(raw_vol_mm3 / 1000.0, 4)
+            volume_method = "REPAIRED" if repaired else "EXACT"
+            volume_confidence = "HIGH" if not repaired else "MEDIUM"
+    else:
+        # Attempt conservative geometric/voxel volume estimation for open meshes
+        # ONLY for display/diagnostic reference — NEVER presented as certified volume_cm3.
+        try:
+            max_extent = float(np.max(extents))
+            if max_extent > 0 and len(merged.faces) <= 150_000:
+                pitch = max(max_extent / 48.0, 0.2)
+                vox = merged.voxelized(pitch=pitch)
+                vox_filled = vox.fill()
+                est_mm3 = float(vox_filled.volume)
+                if est_mm3 > 0 and np.isfinite(est_mm3):
+                    estimated_volume_cm3 = round(est_mm3 / 1000.0, 4)
+                    volume_method = "ESTIMATED"
+                    volume_confidence = "LOW"
+        except Exception:
+            pass
+        if estimated_volume_cm3 is None:
+            try:
+                signed_mm3 = float(abs(merged.volume))
+                if signed_mm3 > 0 and np.isfinite(signed_mm3):
+                    estimated_volume_cm3 = round(signed_mm3 / 1000.0, 4)
+                    volume_method = "ESTIMATED"
+                    volume_confidence = "LOW"
+            except Exception:
+                pass
+
     surface_area_mm2 = round(float(merged.area), 3) if merged.area is not None else None
 
     return {
@@ -321,6 +359,9 @@ def convert_cad_file_to_glb(
             "z": round(float(extents[2]), 3),
         },
         "volume_cm3": volume_cm3,
+        "estimated_volume_cm3": estimated_volume_cm3,
+        "volume_method": volume_method,
+        "volume_confidence": volume_confidence,
         "surface_area_mm2": surface_area_mm2,
         "is_watertight": is_watertight,
         "is_winding_consistent": is_winding_consistent,

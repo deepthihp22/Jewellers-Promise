@@ -264,6 +264,145 @@ async def upload_cad_model(
     return created
 
 
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "assets" / "examples"
+EXAMPLE_CAD_SPECS = {
+    "CAD_MASTER": {
+        "filename": "Example_Solitaire_Band_CAD_Master.stl",
+        "file_path": EXAMPLES_DIR / "example_cad_master.stl",
+        "label": "Example CAD Master",
+    },
+    "AS_MADE": {
+        "filename": "Example_Solitaire_Band_As_Made.stl",
+        "file_path": EXAMPLES_DIR / "example_as_made.stl",
+        "label": "Example As-Made Scan",
+    },
+}
+EXAMPLE_INSPECTION_DEFAULTS = {
+    "tolerance_mm": 0.35,
+    "expected_volume_cm3": 0.6864,
+    "permitted_volume_deviation_pct": 5.0,
+    "expected_metal_type": "GOLD",
+    "expected_purity": "22K",
+    "alloy_code": "22K",
+    "measured_mass_g": 12.15,
+}
+
+
+@router.get("/examples")
+def get_example_cad_info(
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar", "auditor")),
+):
+    """Describe preloaded example CAD Master and As-Made geometry files and preconfigured setup defaults."""
+    assets = {}
+    for role_kind, spec in EXAMPLE_CAD_SPECS.items():
+        p = spec["file_path"]
+        assets[role_kind] = {
+            "role_kind": role_kind,
+            "label": spec["label"],
+            "filename": spec["filename"],
+            "available": p.exists(),
+            "file_size_bytes": p.stat().st_size if p.exists() else 0,
+        }
+    return {
+        "assets": assets,
+        "inspection_defaults": EXAMPLE_INSPECTION_DEFAULTS,
+        "note": "Real watertight ring STL files with a controlled radial shoulder deviation for Shape Lock and heatmap inspection.",
+    }
+
+
+class LoadExamplesRequest(BaseModel):
+    role_kind: Literal["BOTH", "CAD_MASTER", "AS_MADE"] = "BOTH"
+
+
+@router.post("/examples/load", status_code=status.HTTP_201_CREATED)
+def load_example_cad_models(
+    body: LoadExamplesRequest,
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar")),
+    repo: BaseRepository = Depends(get_repository),
+):
+    """Load real preloaded example CAD Master / As-Made STL files into this shop's registry idempotently."""
+    target_roles = ["CAD_MASTER", "AS_MADE"] if body.role_kind == "BOTH" else [body.role_kind]
+    existing = repo.list_cad_models(principal.store_id)
+    settings = get_settings()
+    loaded: Dict[str, Any] = {}
+
+    for rk in target_roles:
+        spec = EXAMPLE_CAD_SPECS[rk]
+        src_path = spec["file_path"]
+        if not src_path.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Example asset for {rk} is unavailable on the server.",
+            )
+        content = src_path.read_bytes()
+        content_hash = sha256_hex(content)
+
+        # Reuse existing example record for this shop if already loaded and READY
+        match = next(
+            (
+                m
+                for m in existing
+                if m.get("role_kind") == rk
+                and (m.get("metadata") or {}).get("is_example") is True
+                and (m.get("metadata") or {}).get("file_sha256") == content_hash
+                and m.get("status") == "READY"
+            ),
+            None,
+        )
+        if match:
+            loaded[rk] = match
+            continue
+
+        model_id = str(uuid4())
+        model_dir = settings.uploads_dir / principal.store_id / "digital_twin" / model_id
+        model_dir.mkdir(parents=True, exist_ok=True)
+        original_path = model_dir / "original.stl"
+        glb_path = model_dir / "model.glb"
+        original_path.write_bytes(content)
+
+        meta = convert_cad_file_to_glb(original_path, glb_path, ".stl", unit_system="mm")
+        meta["file_sha256"] = content_hash
+        meta["is_example"] = True
+        try:
+            upload_private_object(
+                f"{principal.store_id}/digital_twin/{model_id}/original.stl",
+                content,
+                "application/octet-stream",
+            )
+            upload_private_object(
+                f"{principal.store_id}/digital_twin/{model_id}/model.glb",
+                glb_path.read_bytes(),
+                "model/gltf-binary",
+            )
+        except Exception:
+            pass
+
+        now = datetime.now(timezone.utc).isoformat()
+        record = {
+            "id": model_id,
+            "store_id": principal.store_id,
+            "job_id": None,
+            "role_kind": rk,
+            "original_filename": spec["filename"],
+            "original_format": "STL",
+            "original_path": str(original_path),
+            "glb_path": str(glb_path),
+            "file_size_bytes": len(content),
+            "status": "READY",
+            "error_message": None,
+            "metadata_json": json.dumps(meta),
+            "uploaded_by": principal.user_id,
+            "created_at": now,
+            "updated_at": now,
+        }
+        loaded[rk] = repo.create_cad_model(record)
+
+    return {
+        "models": loaded,
+        "inspection_defaults": EXAMPLE_INSPECTION_DEFAULTS,
+    }
+
+
 @router.get("/models")
 def list_models(
     job_id: Optional[str] = Query(default=None),
@@ -626,30 +765,42 @@ def run_comparison(
 
     if not is_watertight or not is_winding or degenerate_faces > 0 or cad_vol_cm3 is None:
         diag = meta.get("mesh_diagnostics") or ""
+        est_vol = meta.get("estimated_volume_cm3")
+        vol_method = meta.get("volume_method") or "UNAVAILABLE"
+        est_note = (
+            f" Approximate non-certified {vol_method} volume: {est_vol:.4f} cm³ ({est_vol * 1000:.1f} mm³)."
+            if est_vol is not None
+            else ""
+        )
         volume_lock = {
             "lock_name": "Volume Lock",
             "status": "INVALID_MESH",
-            "result_label": "Non-Watertight / Open Mesh",
-            "measured_value": "Enclosed volume unreliable",
+            "result_label": "Estimated Only (Open Mesh)" if est_vol is not None else "Non-Watertight / Open Mesh",
+            "measured_value": (
+                f"~{est_vol:.4f} cm³ ({vol_method} · Uncertified)"
+                if est_vol is not None
+                else "Enclosed volume unreliable"
+            ),
             "expected_value": "Watertight manifold mesh",
             "explanation": (
                 f"Watertight: {is_watertight}, Winding consistent: {is_winding}, "
-                f"Degenerate faces: {degenerate_faces}. Enclosed volume cannot be certified."
+                f"Degenerate faces: {degenerate_faces}. Enclosed volume cannot be certified.{est_note}"
                 + (f" {diag}" if diag else "")
             ),
         }
     elif body.expected_volume_cm3 is not None:
+        vol_method = meta.get("volume_method") or ("REPAIRED" if meta.get("repaired") else "EXACT")
         vol_diff_cm3 = float(cad_vol_cm3) - float(body.expected_volume_cm3)
         vol_diff_pct = (abs(vol_diff_cm3) / float(body.expected_volume_cm3)) * 100.0
         vol_status = "PASS" if vol_diff_pct <= body.permitted_volume_deviation_pct else "FAIL"
         volume_lock = {
             "lock_name": "Volume Lock",
             "status": vol_status,
-            "result_label": "Within Volume Band" if vol_status == "PASS" else "Volume Deviation Exceeded",
-            "measured_value": f"{cad_vol_cm3:.4f} cm³ ({cad_vol_cm3 * 1000:.1f} mm³) · {vol_diff_pct:.2f}% diff",
+            "result_label": f"Within Volume Band ({vol_method})" if vol_status == "PASS" else f"Volume Deviation Exceeded ({vol_method})",
+            "measured_value": f"{cad_vol_cm3:.4f} cm³ ({cad_vol_cm3 * 1000:.1f} mm³) · {vol_method} · {vol_diff_pct:.2f}% diff",
             "expected_value": f"{body.expected_volume_cm3:.4f} cm³ (±{body.permitted_volume_deviation_pct:.1f}%)",
             "explanation": (
-                f"Watertight manifold mesh. Actual {cad_vol_cm3:.4f} cm³ vs expected {body.expected_volume_cm3:.4f} cm³ "
+                f"Watertight manifold mesh ({vol_method}). Actual {cad_vol_cm3:.4f} cm³ vs expected {body.expected_volume_cm3:.4f} cm³ "
                 f"({vol_diff_cm3:+.4f} cm³ / {vol_diff_pct:.2f}% vs ±{body.permitted_volume_deviation_pct:.1f}% permitted)."
             ),
         }

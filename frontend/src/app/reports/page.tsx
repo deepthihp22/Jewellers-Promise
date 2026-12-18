@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, BarChart3, Download, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
@@ -15,10 +15,12 @@ import {
   YAxis,
 } from 'recharts';
 import { Button } from '@/components/ui/button';
+import { CalendarPicker } from '@/components/ui/calendar-picker';
 import { Pill } from '@/components/ui/pill';
 import {
   fetchAnalyticsOverview,
   fetchAnalyticsReconciliation,
+  fetchCadModels,
   fetchDashboardSummary,
   fetchDigitalTwinInspections,
 } from '@/lib/api';
@@ -56,6 +58,13 @@ export default function BusinessReportingPage() {
     retry: 0,
   });
 
+  const modelsQuery = useQuery({
+    queryKey: ['reports-dt-models', token],
+    queryFn: () => fetchCadModels(token!),
+    enabled: Boolean(token && canViewAnalytics),
+    retry: 0,
+  });
+
   const reconQuery = useQuery({
     queryKey: ['analytics-reconciliation', token, category, severity, sinceDate, untilDate],
     queryFn: () =>
@@ -70,7 +79,22 @@ export default function BusinessReportingPage() {
     retry: 0,
   });
 
-  const inspections = useMemo(() => inspectionsQuery.data?.items || [], [inspectionsQuery.data]);
+  const matchesDateRange = useCallback(
+    (iso?: string | null) => {
+      if (!sinceDate && !untilDate) return true;
+      if (!iso) return false;
+      const day = iso.slice(0, 10);
+      if (sinceDate && day < sinceDate) return false;
+      if (untilDate && day > untilDate) return false;
+      return true;
+    },
+    [sinceDate, untilDate]
+  );
+
+  const inspections = useMemo(
+    () => (inspectionsQuery.data?.items || []).filter((i) => matchesDateRange(i.created_at)),
+    [inspectionsQuery.data, matchesDateRange]
+  );
 
   const threeLockData = useMemo(() => {
     if (inspections.length === 0) return [];
@@ -97,6 +121,44 @@ export default function BusinessReportingPage() {
     if (devs.length === 0) return null;
     return devs.reduce((a, b) => a + b, 0) / devs.length;
   }, [inspections]);
+
+  const deviationTrendData = useMemo(
+    () =>
+      inspections
+        .filter((i) => i.deviation)
+        .slice(0, 12)
+        .reverse()
+        .map((i, idx) => ({
+          label: `#${idx + 1} ${new Date(i.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`,
+          max_mm: i.deviation!.max_deviation_mm,
+          mean_mm: i.deviation!.mean_abs_deviation_mm,
+          within_pct: i.deviation!.within_tolerance_pct,
+        })),
+    [inspections]
+  );
+
+  const meshStatusData = useMemo(() => {
+    const models = (modelsQuery.data?.items || []).filter(
+      (m) => !m.metadata?.is_example && matchesDateRange(m.created_at)
+    );
+    if (models.length === 0) return [];
+    let exact = 0;
+    let repaired = 0;
+    let open = 0;
+    let processing = 0;
+    for (const m of models) {
+      if (m.status === 'QUEUED' || m.status === 'PROCESSING') processing += 1;
+      else if (m.metadata?.repaired) repaired += 1;
+      else if (m.metadata?.is_watertight) exact += 1;
+      else open += 1;
+    }
+    return [
+      { status: 'Exact Watertight', count: exact, color: '#228b5e' },
+      { status: 'Repaired Mesh', count: repaired, color: '#d4af37' },
+      { status: 'Open / Uncertified', count: open, color: '#b83247' },
+      { status: 'Processing', count: processing, color: '#64748b' },
+    ].filter((x) => x.count > 0);
+  }, [modelsQuery.data, matchesDateRange]);
 
   const ov = overviewQuery.data;
   const financeChartData = useMemo(() => {
@@ -136,10 +198,33 @@ export default function BusinessReportingPage() {
 
   const handleExportCsv = () => {
     if (findings.length === 0) return;
-    const header = ['finding_id', 'severity', 'category', 'detection_rule', 'affected_record_type', 'affected_record_id', 'explanation'];
+    const rangeLabel = sinceDate
+      ? untilDate && untilDate !== sinceDate
+        ? `${sinceDate}_to_${untilDate}`
+        : sinceDate
+      : 'all-dates';
+    const header = [
+      'selected_date_range',
+      'finding_id',
+      'severity',
+      'category',
+      'detection_rule',
+      'affected_record_type',
+      'affected_record_id',
+      'explanation',
+    ];
     const escape = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = findings.map((f) =>
-      [f.finding_id, f.severity, f.category, f.detection_rule, f.affected_record_type, f.affected_record_id, f.explanation]
+      [
+        rangeLabel,
+        f.finding_id,
+        f.severity,
+        f.category,
+        f.detection_rule,
+        f.affected_record_type,
+        f.affected_record_id,
+        f.explanation,
+      ]
         .map(escape)
         .join(',')
     );
@@ -147,10 +232,15 @@ export default function BusinessReportingPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tolatwin-reconciliation-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `tolatwin-reconciliation-${rangeLabel}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const hasDateFilter = Boolean(sinceDate || untilDate);
+  const emptyActivityMsg = hasDateFilter
+    ? 'No business activity recorded for this date.'
+    : 'No records recorded yet.';
 
   return (
     <div className="space-y-8">
@@ -166,19 +256,13 @@ export default function BusinessReportingPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="date"
-            value={sinceDate}
-            onChange={(e) => setSinceDate(e.target.value)}
-            className="atelier-input w-auto py-1.5 text-[11px]"
-            aria-label="Filter from date"
-          />
-          <input
-            type="date"
-            value={untilDate}
-            onChange={(e) => setUntilDate(e.target.value)}
-            className="atelier-input w-auto py-1.5 text-[11px]"
-            aria-label="Filter to date"
+          <CalendarPicker
+            since={sinceDate}
+            until={untilDate}
+            onChange={({ since, until }) => {
+              setSinceDate(since);
+              setUntilDate(until);
+            }}
           />
           <Button size="sm" variant="outline" onClick={handleExportCsv} disabled={findings.length === 0}>
             <Download size={12} /> Export CSV
@@ -206,7 +290,7 @@ export default function BusinessReportingPage() {
             </div>
             <Pill tone="neutral">STORE VOLUME</Pill>
           </div>
-          <div className="mt-5 h-[230px]">
+          <div className="mt-5 h-[300px]">
             {chartData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
                 No monthly transaction data recorded yet.
@@ -292,10 +376,10 @@ export default function BusinessReportingPage() {
               </span>
             )}
           </div>
-          <div className="mt-5 h-[220px]">
+          <div className="mt-5 h-[300px]">
             {threeLockData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
-                No Three-Lock inspections recorded yet.
+                {emptyActivityMsg}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -329,10 +413,10 @@ export default function BusinessReportingPage() {
             </div>
             <Pill tone="neutral">ACTUAL LEDGER</Pill>
           </div>
-          <div className="mt-5 h-[220px]">
+          <div className="mt-5 h-[300px]">
             {financeChartData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
-                No invoices or exchange settlements recorded yet.
+                {emptyActivityMsg}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -353,6 +437,83 @@ export default function BusinessReportingPage() {
                   <Bar dataKey="value" radius={[4, 4, 0, 0]}>
                     {financeChartData.map((entry) => (
                       <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* CAD Manufacturing Quality & Mesh Health */}
+      <div className="grid gap-8 xl:grid-cols-2">
+        <div className="atelier-surface p-6">
+          <div className="hairline-b flex items-center justify-between pb-3">
+            <div className="flex items-center gap-2 font-editorial text-[20px] font-medium text-[#f5f3ee]">
+              <BarChart3 size={15} className="text-[#e7cc78]" /> CAD Geometric Deviation (mm)
+            </div>
+            <Pill tone="neutral">REAL MEASUREMENTS</Pill>
+          </div>
+          <div className="mt-5 h-[300px]">
+            {deviationTrendData.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
+                No CAD-to-As-Made comparisons recorded yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={deviationTrendData} barGap={4}>
+                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} strokeDasharray="3 4" />
+                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      backgroundColor: '#111114',
+                      color: '#f5f3ee',
+                      borderRadius: '8px',
+                      fontSize: 11,
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="max_mm" name="Max Deviation (mm)" fill="#b83247" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="mean_mm" name="Mean Deviation (mm)" fill="#d4af37" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        <div className="atelier-surface p-6">
+          <div className="hairline-b flex items-center justify-between pb-3">
+            <div className="flex items-center gap-2 font-editorial text-[20px] font-medium text-[#f5f3ee]">
+              <BarChart3 size={15} className="text-[#e7cc78]" /> Customer Mesh Quality
+            </div>
+            <Pill tone="neutral">REPAIR FREQUENCY</Pill>
+          </div>
+          <div className="mt-5 h-[300px]">
+            {meshStatusData.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
+                No customer CAD uploads recorded yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={meshStatusData}>
+                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} strokeDasharray="3 4" />
+                  <XAxis dataKey="status" tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      backgroundColor: '#111114',
+                      color: '#f5f3ee',
+                      borderRadius: '8px',
+                      fontSize: 11,
+                    }}
+                  />
+                  <Bar dataKey="count" name="Models" radius={[4, 4, 0, 0]}>
+                    {meshStatusData.map((entry) => (
+                      <Cell key={entry.status} fill={entry.color} />
                     ))}
                   </Bar>
                 </BarChart>

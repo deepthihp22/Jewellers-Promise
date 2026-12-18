@@ -15,7 +15,7 @@ import {
   makeIdempotencyKey,
   postExchangeQuote,
   postExchangeTransaction,
-  postManualGoldRate,
+  postManualGoldRatesBatch,
 } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import {
@@ -78,8 +78,13 @@ export default function GoldExchangeStudioPage() {
   ]);
 
   const [showRateModal, setShowRateModal] = useState(false);
-  const [manualRateVal, setManualRateVal] = useState('7200.00');
-  const [manualRateReason, setManualRateReason] = useState('Morning MCX desk rate');
+  const [manualRate24k, setManualRate24k] = useState('7850.00');
+  const [manualRate22k, setManualRate22k] = useState('');
+  const [manualRate18k, setManualRate18k] = useState('');
+  const [manualEffectiveDate, setManualEffectiveDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [manualRateReason, setManualRateReason] = useState('Daily store gold rate update');
 
   const [quote, setQuote] = useState<ExchangeQuoteResponse | null>(null);
   const [activeResult, setActiveResult] = useState<ExchangeTransactionCreateResponse | null>(null);
@@ -217,21 +222,32 @@ export default function GoldExchangeStudioPage() {
     },
   });
 
+  const rateItems = ratesQuery.data?.items || [];
+  const rate24k = rateItems.find((r) => r.purity_karat === '24K');
+  const rate22k = rateItems.find((r) => r.purity_karat === '22K');
+  const rate18k = rateItems.find((r) => r.purity_karat === '18K');
+  const latestRateUpdatedAt = rate24k?.effective_at || rate22k?.effective_at || rate18k?.effective_at || null;
+
   const manualRateMutation = useMutation({
     mutationFn: () =>
-      postManualGoldRate(token!, {
-        purity_karat: hallmarkClaim,
-        rate_per_gram: manualRateVal,
-        override_reason: manualRateReason,
+      postManualGoldRatesBatch(token!, {
+        rate_24k: manualRate24k,
+        rate_22k: manualRate22k.trim() || undefined,
+        rate_18k: manualRate18k.trim() || undefined,
+        effective_date: manualEffectiveDate || undefined,
+        override_reason: manualRateReason.trim() || 'Manual store rate configuration',
       }),
-    onSuccess: (rec) => {
-      setRatePerGram(rec.rate_per_gram);
-      setRateStatus(rec.status);
+    onSuccess: (res) => {
+      const matched = res.items.find((r) => r.purity_karat === hallmarkClaim) || res.items[0];
+      if (matched) {
+        setRatePerGram(matched.rate_per_gram);
+        setRateStatus('MANUAL');
+      }
       setShowRateModal(false);
       void queryClient.invalidateQueries({ queryKey: ['gold-rates'] });
     },
     onError: (err) => {
-      setFormError(err instanceof Error ? err.message : 'Manual rate override failed');
+      setFormError(err instanceof Error ? err.message : 'Manual rate update failed');
     },
   });
 
@@ -267,13 +283,56 @@ export default function GoldExchangeStudioPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {['owner', 'manager'].includes(role) && (
-            <Button variant="outline" size="sm" onClick={() => setShowRateModal(true)}>
-              <SlidersHorizontal size={13} /> Override {hallmarkClaim} Rate
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (rate24k) setManualRate24k(rate24k.rate_per_gram);
+                setManualRate22k(rate22k ? rate22k.rate_per_gram : '');
+                setManualRate18k(rate18k ? rate18k.rate_per_gram : '');
+                setShowRateModal(true);
+              }}
+            >
+              <SlidersHorizontal size={13} /> Manage Store Gold Rates
             </Button>
           )}
-          <Pill tone={rateStatus === 'LIVE' || rateStatus === 'MANUAL' ? 'forest' : 'gold'}>
-            {hallmarkClaim} · {rateStatus}
+          <Pill tone="forest">
+            {hallmarkClaim} · {rateStatus === 'MANUAL' ? 'MANUAL RATE' : rateStatus}
           </Pill>
+        </div>
+      </section>
+
+      {/* Manually Maintained Store Gold Rates (No External Live API) */}
+      <section className="no-print atelier-surface flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 text-[12px]">
+        <div className="flex flex-wrap items-center gap-6">
+          <div>
+            <span className="eyebrow block text-[10px] text-[#98938a]">24K (INR/G)</span>
+            <span className="tabular-nums text-[15px] font-medium text-[#e7cc78]">
+              {rate24k ? formatINR(Number(rate24k.rate_per_gram), 2) : 'Not configured'}
+            </span>
+          </div>
+          <div>
+            <span className="eyebrow block text-[10px] text-[#98938a]">22K (INR/G)</span>
+            <span className="tabular-nums text-[15px] font-medium text-[#f5f3ee]">
+              {rate22k ? formatINR(Number(rate22k.rate_per_gram), 2) : 'Not configured'}
+            </span>
+          </div>
+          <div>
+            <span className="eyebrow block text-[10px] text-[#98938a]">18K (INR/G)</span>
+            <span className="tabular-nums text-[15px] font-medium text-[#c7c2b9]">
+              {rate18k ? formatINR(Number(rate18k.rate_per_gram), 2) : 'Not configured'}
+            </span>
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[11px] text-[#98938a]">
+            Manually maintained business rates (not live market prices)
+          </div>
+          <div className="mono text-[10px] text-[#e7cc78]">
+            {latestRateUpdatedAt
+              ? `Last updated: ${new Date(latestRateUpdatedAt).toLocaleString('en-IN')}`
+              : 'Configure store gold rates before creating new exchanges'}
+          </div>
         </div>
       </section>
 
@@ -778,7 +837,7 @@ export default function GoldExchangeStudioPage() {
         </div>
       </section>
 
-      {/* Manual Rate Override Modal */}
+      {/* Manual Store Gold Rate Configuration Modal */}
       {showRateModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
@@ -790,24 +849,63 @@ export default function GoldExchangeStudioPage() {
           >
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
               <div className="font-editorial text-[22px] font-medium text-[#f5f3ee]">
-                Manual {hallmarkClaim} Rate Override
+                Manual Store Gold Rates
               </div>
               <button type="button" onClick={() => setShowRateModal(false)} className="text-[#98938a] hover:text-white">
                 <X size={16} />
               </button>
             </div>
+            <p className="text-[11px] text-[#98938a]">
+              Manually maintained business rates saved in INR/g. Leave 22K or 18K blank to derive automatically from 24K using exact Decimal math.
+            </p>
             <div>
-              <label className="eyebrow mb-1 block">RATE PER GRAM (INR)</label>
+              <label className="eyebrow mb-1 block">24K RATE PER GRAM (INR)</label>
               <input
                 type="number"
                 step="0.01"
+                min="1"
+                className="atelier-input tabular-nums"
+                value={manualRate24k}
+                onChange={(e) => setManualRate24k(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="eyebrow mb-1 block">22K RATE (OPTIONAL)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  placeholder="Auto (24K × 22/24)"
+                  className="atelier-input tabular-nums"
+                  value={manualRate22k}
+                  onChange={(e) => setManualRate22k(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="eyebrow mb-1 block">18K RATE (OPTIONAL)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  placeholder="Auto (24K × 18/24)"
+                  className="atelier-input tabular-nums"
+                  value={manualRate18k}
+                  onChange={(e) => setManualRate18k(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="eyebrow mb-1 block">EFFECTIVE DATE</label>
+              <input
+                type="date"
                 className="atelier-input"
-                value={manualRateVal}
-                onChange={(e) => setManualRateVal(e.target.value)}
+                value={manualEffectiveDate}
+                onChange={(e) => setManualEffectiveDate(e.target.value)}
               />
             </div>
             <div>
-              <label className="eyebrow mb-1 block">OVERRIDE REASON (LOGGED TO LEDGER)</label>
+              <label className="eyebrow mb-1 block">UPDATE REASON (LOGGED TO LEDGER)</label>
               <input
                 className="atelier-input"
                 value={manualRateReason}
@@ -818,8 +916,11 @@ export default function GoldExchangeStudioPage() {
               <Button variant="outline" onClick={() => setShowRateModal(false)}>
                 Cancel
               </Button>
-              <Button onClick={() => manualRateMutation.mutate()} disabled={manualRateMutation.isPending}>
-                {manualRateMutation.isPending ? 'Saving...' : 'Apply Override'}
+              <Button
+                onClick={() => manualRateMutation.mutate()}
+                disabled={manualRateMutation.isPending || !manualRate24k || Number(manualRate24k) <= 0}
+              >
+                {manualRateMutation.isPending ? 'Saving...' : 'Save Store Rates'}
               </Button>
             </div>
           </div>

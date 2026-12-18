@@ -312,6 +312,23 @@ export async function fetchGoldRates(
   return apiFetch('/rates', { token });
 }
 
+export async function postManualGoldRatesBatch(
+  token: string,
+  payload: {
+    rate_24k: string;
+    rate_22k?: string;
+    rate_18k?: string;
+    effective_date?: string;
+    override_reason?: string;
+  }
+): Promise<{ items: GoldRateRecord[]; is_demo: boolean }> {
+  return apiFetch('/rates/manual/batch', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
 export async function postManualGoldRate(
   token: string,
   payload: {
@@ -829,6 +846,42 @@ export async function retryCadModelApi(token: string, modelId: string): Promise<
     method: 'POST',
     token,
   });
+}
+
+export interface ExampleInspectionDefaults {
+  tolerance_mm: number;
+  expected_volume_cm3: number;
+  permitted_volume_deviation_pct: number;
+  expected_metal_type: 'GOLD' | 'SILVER' | 'PLATINUM';
+  expected_purity: string;
+  alloy_code: string;
+  measured_mass_g: number;
+}
+
+export async function loadExampleCadModelsApi(
+  token: string,
+  roleKind: 'BOTH' | 'CAD_MASTER' | 'AS_MADE' = 'BOTH'
+): Promise<{
+  models: { CAD_MASTER?: CadModelRecord; AS_MADE?: CadModelRecord };
+  inspection_defaults: ExampleInspectionDefaults;
+}> {
+  try {
+    return await apiFetch('/digital-twin/examples/load', {
+      method: 'POST',
+      token,
+      body: { role_kind: roleKind },
+      timeoutMs: 60_000,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      throw new ApiError(
+        404,
+        'Example CAD asset endpoint (/api/v1/digital-twin/examples/load) is not available on the running backend server. Restart or redeploy the backend to load the latest routes.',
+        'ENDPOINT_NOT_FOUND'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function fetchCadModels(
