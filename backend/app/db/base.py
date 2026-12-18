@@ -462,3 +462,9 @@ class BaseRepository(ABC):
         self, store_id: str, doc_id: str
     ) -> Optional[Dict[str, Any]]:
         """Fetch a single store-scoped Digital Twin evidence document."""
+
+    @abstractmethod
+    def delete_digital_twin_document(
+        self, store_id: str, doc_id: str
+    ) -> bool:
+        """Delete a single store-scoped Digital Twin evidence document."""

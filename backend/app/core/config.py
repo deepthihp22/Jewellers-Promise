@@ -2,10 +2,11 @@
 
 from decimal import Decimal
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import List
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -63,6 +64,15 @@ class Settings(BaseSettings):
     # Paths
     data_dir: Path = Field(default=Path(__file__).resolve().parents[2] / "data")
     uploads_dir: Path = Field(default=Path(__file__).resolve().parents[2] / "uploads")
+
+    @model_validator(mode="after")
+    def _enforce_production_demo_default(self):
+        if (
+            self.app_env.strip().lower() == "production"
+            and "DEMO_MODE" not in os.environ
+        ):
+            self.demo_mode = False
+        return self
 
     @property
     def cors_origins(self) -> List[str]:

@@ -287,6 +287,56 @@ def get_model(
     return model
 
 
+@router.post("/models/{model_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+def retry_model_processing(
+    model_id: str,
+    background_tasks: BackgroundTasks,
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar")),
+    repo: BaseRepository = Depends(get_repository),
+):
+    """Re-queue geometry processing for a failed or stuck model using its stored original file."""
+    model = repo.get_cad_model(principal.store_id, model_id)
+    if not model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CAD model not found in this store.")
+
+    settings = get_settings()
+    ext = f".{str(model.get('original_format') or 'stl').lower().lstrip('.')}"
+    orig_path = Path(model.get("original_path") or "")
+    glb_path = Path(
+        model.get("glb_path")
+        or (settings.uploads_dir / principal.store_id / "digital_twin" / model_id / "model.glb")
+    )
+    if not ensure_local_from_private_storage(
+        orig_path, f"{principal.store_id}/digital_twin/{model_id}/original{ext}"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Original CAD file is not available in storage. Please re-upload the file.",
+        )
+
+    unit_sys = ((model.get("metadata") or {}).get("unit_system")) or "mm"
+    updated = repo.update_cad_model(
+        principal.store_id,
+        model_id,
+        {
+            "status": "QUEUED",
+            "error_message": None,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    background_tasks.add_task(
+        _process_cad_background,
+        principal.store_id,
+        model_id,
+        str(orig_path),
+        str(glb_path),
+        ext,
+        unit_sys,
+        "application/octet-stream",
+    )
+    return updated or model
+
+
 @router.get("/models/{model_id}/glb")
 def download_model_glb(
     model_id: str,
@@ -418,6 +468,26 @@ def download_evidence_document(
     )
 
 
+@router.delete("/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_evidence_document(
+    doc_id: str,
+    principal: AuthPrincipal = Depends(require_roles("owner", "manager", "staff", "karigar")),
+    repo: BaseRepository = Depends(get_repository),
+):
+    """Remove a store-owned Material Certificate or Assay Report reference."""
+    doc = repo.get_digital_twin_document(principal.store_id, doc_id)
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence document not found in this store.")
+    repo.delete_digital_twin_document(principal.store_id, doc_id)
+    local_p = Path(doc.get("local_path") or "")
+    if local_p.exists():
+        try:
+            local_p.unlink()
+        except OSError:
+            pass
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 class CompareRequest(BaseModel):
     cad_model_id: str
     as_made_model_id: Optional[str] = None
@@ -450,12 +520,6 @@ def run_comparison(
     job = repo.get_job_card(principal.store_id, body.job_id) if body.job_id else None
     if body.job_id and not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job card not found in this store.")
-
-    if body.as_made_model_id and body.as_made_model_id == body.cad_model_id:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="CAD Master and As-Made scan cannot reference the exact same model ID.",
-        )
 
     as_made_model = (
         repo.get_cad_model(principal.store_id, body.as_made_model_id) if body.as_made_model_id else None
@@ -516,18 +580,26 @@ def run_comparison(
         max_dev = deviation["max_deviation_mm"]
         cad_hash = (cad_model.get("metadata") or {}).get("file_sha256")
         scan_hash = (as_made_model.get("metadata") or {}).get("file_sha256")
+        is_identical_file = bool(
+            as_made_model["id"] == cad_model["id"]
+            or (cad_hash and scan_hash and cad_hash == scan_hash)
+        )
         identical_file_note = (
-            " Warning: CAD Master and As-Made uploads have identical file hashes (0.0000 mm). Verify a distinct As-Made scan was selected."
-            if (cad_hash and scan_hash and cad_hash == scan_hash)
+            " Exact file match verified (0.0000 mm uniform green heatmap generated)."
+            if is_identical_file
             else ""
         )
-        if identical_file_note:
-            deviation["limitations"] = f"{deviation.get('limitations', '')}{identical_file_note}".strip()
         shape_status = "PASS" if max_dev <= body.tolerance_mm else "FAIL"
         shape_lock = {
             "lock_name": "Shape Lock",
             "status": shape_status,
-            "result_label": "Within Tolerance" if shape_status == "PASS" else "Exceeds Tolerance",
+            "result_label": (
+                "Exact Match (Zero Deviation)"
+                if is_identical_file and shape_status == "PASS"
+                else "Within Tolerance"
+                if shape_status == "PASS"
+                else "Exceeds Tolerance"
+            ),
             "measured_value": f"{max_dev:.4f} mm max (RMS {deviation['rms_deviation_mm']:.4f} mm · Mean {deviation['mean_abs_deviation_mm']:.4f} mm)",
             "expected_value": f"<= {body.tolerance_mm:.2f} mm",
             "explanation": (

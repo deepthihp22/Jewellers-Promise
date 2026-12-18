@@ -9,7 +9,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Maximize2, Minimize2, RotateCcw, ScanSearch } from 'lucide-react';
 import { PalaceEnvironment } from './PalaceEnvironment';
 
-export type TwinViewMode = '3d' | 'heatmap' | 'overlay' | 'cad' | 'as_made';
+export type TwinViewMode = '3d' | 'heatmap' | 'overlay' | 'side_by_side' | 'cad' | 'as_made';
 export type PresentationMaterial = 'gold' | 'silver' | 'platinum' | 'neutral';
 export type MeshRenderStyle = 'solid' | 'wireframe' | 'solid_wireframe';
 
@@ -40,6 +40,7 @@ interface DigitalTwinStudio3DProps {
   selectedComponent: string | null;
   onSelectComponent: (name: string | null) => void;
   onGeometryMeasured?: (stats: ClientGeometryStats | null) => void;
+  toleranceMm?: number;
   emptyMessage?: string;
 }
 
@@ -374,6 +375,30 @@ function SceneStage({
             onSelectComponent={onSelectComponent}
           />
         )}
+        {viewMode === 'side_by_side' && cadScene && (
+          <group position={[-1.65, 0, 0]} scale={0.78}>
+            <StyledModel
+              scene={cadScene}
+              mode="cad"
+              materialPreset={materialPreset}
+              renderStyle={renderStyle}
+              selectedComponent={selectedComponent}
+              onSelectComponent={onSelectComponent}
+            />
+          </group>
+        )}
+        {viewMode === 'side_by_side' && asMadeScene && (
+          <group position={[1.65, 0, 0]} scale={0.78}>
+            <StyledModel
+              scene={asMadeScene}
+              mode="as_made"
+              materialPreset={materialPreset}
+              renderStyle={renderStyle}
+              selectedComponent={selectedComponent}
+              onSelectComponent={onSelectComponent}
+            />
+          </group>
+        )}
         {viewMode === 'heatmap' && heatmapScene && (
           <StyledModel
             scene={heatmapScene}
@@ -435,11 +460,13 @@ export default function DigitalTwinStudio3D(props: DigitalTwinStudio3DProps) {
 
   const activeLoading =
     ((props.viewMode === '3d' || props.viewMode === 'cad' || props.viewMode === 'overlay') && cad.loading) ||
+    (props.viewMode === 'side_by_side' && (cad.loading || asMade.loading)) ||
     (props.viewMode === 'as_made' && asMade.loading) ||
     (props.viewMode === 'heatmap' && heatmap.loading);
 
   const activeError =
     ((props.viewMode === '3d' || props.viewMode === 'cad') && cad.error) ||
+    (props.viewMode === 'side_by_side' && (cad.error || asMade.error)) ||
     (props.viewMode === 'as_made' && asMade.error) ||
     (props.viewMode === 'heatmap' && heatmap.error) ||
     null;
@@ -447,6 +474,7 @@ export default function DigitalTwinStudio3D(props: DigitalTwinStudio3DProps) {
   const hasRenderableForMode =
     ((props.viewMode === '3d' || props.viewMode === 'cad') && Boolean(cad.scene)) ||
     (props.viewMode === 'as_made' && Boolean(asMade.scene)) ||
+    (props.viewMode === 'side_by_side' && Boolean(cad.scene || asMade.scene)) ||
     (props.viewMode === 'overlay' && Boolean(cad.scene || asMade.scene)) ||
     (props.viewMode === 'heatmap' && Boolean(heatmap.scene));
 
@@ -530,16 +558,33 @@ export default function DigitalTwinStudio3D(props: DigitalTwinStudio3DProps) {
         </div>
       )}
 
-      {props.viewMode === 'heatmap' && hasRenderableForMode && (
-        <div className="pointer-events-none absolute bottom-4 left-4 flex items-center gap-4 rounded-full border border-white/[0.12] bg-black/75 px-3.5 py-1.5 text-[10px] text-[#e6e2da] backdrop-blur-md">
-          <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#2d7a58]" /> Within Tol.
+      {props.viewMode === 'heatmap' && hasRenderableForMode && (() => {
+        const tol = props.toleranceMm ?? 0.35;
+        return (
+          <div className="pointer-events-none absolute bottom-4 left-4 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.12] bg-black/80 px-3.5 py-2 text-[10px] text-[#e6e2da] backdrop-blur-md">
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#228b5e]" /> 0–{(tol * 0.5).toFixed(2)} mm
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#bed24b]" /> {(tol * 0.5).toFixed(2)}–{tol.toFixed(2)} mm
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#f97316]" /> {tol.toFixed(2)}–{(tol * 1.5).toFixed(2)} mm
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#dc2626]" /> &gt; {(tol * 1.5).toFixed(2)} mm
+            </span>
+          </div>
+        );
+      })()}
+
+      {props.viewMode === 'side_by_side' && hasRenderableForMode && (
+        <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex justify-between px-4 font-mono text-[10px] tracking-wider">
+          <span className="rounded-full border border-white/[0.12] bg-black/75 px-3 py-1 text-[#e7cc78] backdrop-blur-md">
+            LEFT · CAD MASTER
           </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#d4882a]" /> Review
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#b83247]" /> Exceeds
+          <span className="rounded-full border border-white/[0.12] bg-black/75 px-3 py-1 text-[#67e8f9] backdrop-blur-md">
+            RIGHT · AS-MADE SCAN
           </span>
         </div>
       )}

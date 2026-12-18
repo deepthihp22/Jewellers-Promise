@@ -99,10 +99,18 @@ def create_app() -> FastAPI:
     @app.get("/health")
     def health():
         s = get_settings()
+        db_connected = False
+        try:
+            db_connected = bool(get_repository().ping())
+        except Exception:
+            db_connected = False
         return {
-            "status": "ok",
+            "status": "ok" if db_connected else "degraded",
             "service": "jewellers-promise",
+            "environment": s.app_env,
             "db_mode": s.db_mode,
+            "db_connected": db_connected,
+            "storage_mode": "supabase" if s.supabase_configured else "local",
             "demo_mode": s.demo_mode,
             "gst_policy_version": s.gst_policy_version,
             "timestamp": datetime.now(timezone.utc).isoformat(),

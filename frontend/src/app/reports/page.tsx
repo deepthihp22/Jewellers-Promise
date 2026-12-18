@@ -1,11 +1,27 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, BarChart3, ShieldCheck } from 'lucide-react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { AlertTriangle, BarChart3, Download, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
-import { fetchAnalyticsOverview, fetchAnalyticsReconciliation, fetchDashboardSummary } from '@/lib/api';
+import {
+  fetchAnalyticsOverview,
+  fetchAnalyticsReconciliation,
+  fetchDashboardSummary,
+  fetchDigitalTwinInspections,
+} from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { FindingCategory } from '@/lib/types';
 import { formatGrams, formatINR } from '@/lib/utils';
@@ -16,10 +32,12 @@ export default function BusinessReportingPage() {
 
   const [category, setCategory] = useState<FindingCategory | 'ALL'>('ALL');
   const [severity, setSeverity] = useState<'ALL' | 'LOW' | 'MEDIUM' | 'HIGH'>('ALL');
+  const [sinceDate, setSinceDate] = useState('');
+  const [untilDate, setUntilDate] = useState('');
 
   const overviewQuery = useQuery({
-    queryKey: ['analytics-overview', token],
-    queryFn: () => fetchAnalyticsOverview(token!),
+    queryKey: ['analytics-overview', token, sinceDate, untilDate],
+    queryFn: () => fetchAnalyticsOverview(token!, sinceDate || undefined, untilDate || undefined),
     enabled: Boolean(token && canViewAnalytics),
     retry: 0,
   });
@@ -31,17 +49,70 @@ export default function BusinessReportingPage() {
     retry: 0,
   });
 
+  const inspectionsQuery = useQuery({
+    queryKey: ['reports-dt-inspections', token],
+    queryFn: () => fetchDigitalTwinInspections(token!),
+    enabled: Boolean(token && canViewAnalytics),
+    retry: 0,
+  });
+
   const reconQuery = useQuery({
-    queryKey: ['analytics-reconciliation', token, category, severity],
+    queryKey: ['analytics-reconciliation', token, category, severity, sinceDate, untilDate],
     queryFn: () =>
       fetchAnalyticsReconciliation(token!, {
         category: category === 'ALL' ? undefined : category,
         severity: severity === 'ALL' ? undefined : severity,
+        since: sinceDate || undefined,
+        until: untilDate || undefined,
         limit: 100,
       }),
     enabled: Boolean(token && canViewAnalytics),
     retry: 0,
   });
+
+  const inspections = useMemo(() => inspectionsQuery.data?.items || [], [inspectionsQuery.data]);
+
+  const threeLockData = useMemo(() => {
+    if (inspections.length === 0) return [];
+    const buckets = [
+      { lock: 'Shape Lock', key: 'shape_lock' as const, pass: 0, fail: 0, awaiting: 0 },
+      { lock: 'Volume Lock', key: 'volume_lock' as const, pass: 0, fail: 0, awaiting: 0 },
+      { lock: 'Metal Lock', key: 'metal_lock' as const, pass: 0, fail: 0, awaiting: 0 },
+    ];
+    for (const insp of inspections) {
+      for (const b of buckets) {
+        const st = insp[b.key]?.status;
+        if (st === 'PASS') b.pass += 1;
+        else if (st === 'FAIL' || st === 'INVALID_MESH') b.fail += 1;
+        else b.awaiting += 1;
+      }
+    }
+    return buckets.map(({ lock, pass, fail, awaiting }) => ({ lock, pass, fail, awaiting }));
+  }, [inspections]);
+
+  const avgDeviationMm = useMemo(() => {
+    const devs = inspections
+      .map((i) => i.deviation?.mean_abs_deviation_mm)
+      .filter((v): v is number => typeof v === 'number');
+    if (devs.length === 0) return null;
+    return devs.reduce((a, b) => a + b, 0) / devs.length;
+  }, [inspections]);
+
+  const ov = overviewQuery.data;
+  const financeChartData = useMemo(() => {
+    if (!ov) return [];
+    const invoiced = Number(ov.total_invoiced_net_inr || 0);
+    const collected = Number(ov.total_collected_inr || 0);
+    const outstanding = Number(ov.total_outstanding_inr || 0);
+    const exchange = Number(ov.total_exchange_settlement_inr || 0);
+    if (invoiced === 0 && collected === 0 && outstanding === 0 && exchange === 0) return [];
+    return [
+      { name: 'Exchange', value: exchange, color: '#d4af37' },
+      { name: 'Invoiced', value: invoiced, color: '#94a3b8' },
+      { name: 'Collected', value: collected, color: '#228b5e' },
+      { name: 'Outstanding', value: outstanding, color: '#b83247' },
+    ];
+  }, [ov]);
 
   if (!canViewAnalytics) {
     return (
@@ -51,9 +122,35 @@ export default function BusinessReportingPage() {
     );
   }
 
-  const ov = overviewQuery.data;
   const chartData = summaryQuery.data?.monthly_trend || [];
   const findings = reconQuery.data?.items || [];
+  const anyError =
+    overviewQuery.error || summaryQuery.error || inspectionsQuery.error || reconQuery.error;
+
+  const handleRetryAll = () => {
+    void overviewQuery.refetch();
+    void summaryQuery.refetch();
+    void inspectionsQuery.refetch();
+    void reconQuery.refetch();
+  };
+
+  const handleExportCsv = () => {
+    if (findings.length === 0) return;
+    const header = ['finding_id', 'severity', 'category', 'detection_rule', 'affected_record_type', 'affected_record_id', 'explanation'];
+    const escape = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = findings.map((f) =>
+      [f.finding_id, f.severity, f.category, f.detection_rule, f.affected_record_type, f.affected_record_id, f.explanation]
+        .map(escape)
+        .join(',')
+    );
+    const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tolatwin-reconciliation-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-8">
@@ -65,11 +162,41 @@ export default function BusinessReportingPage() {
           </h1>
           <p className="mt-2 max-w-2xl text-[13px] text-[#98938a]">
             Deterministic Decimal reconciliation across gold exchanges, inventory custody, karigar jobs, billing
-            payments, and ledger consistency.
+            payments, Three-Lock inspections, and ledger consistency.
           </p>
         </div>
-        <Pill tone="forest">DETERMINISTIC ENGINE</Pill>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={sinceDate}
+            onChange={(e) => setSinceDate(e.target.value)}
+            className="atelier-input w-auto py-1.5 text-[11px]"
+            aria-label="Filter from date"
+          />
+          <input
+            type="date"
+            value={untilDate}
+            onChange={(e) => setUntilDate(e.target.value)}
+            className="atelier-input w-auto py-1.5 text-[11px]"
+            aria-label="Filter to date"
+          />
+          <Button size="sm" variant="outline" onClick={handleExportCsv} disabled={findings.length === 0}>
+            <Download size={12} /> Export CSV
+          </Button>
+          <Pill tone="forest">DETERMINISTIC ENGINE</Pill>
+        </div>
       </section>
+
+      {anyError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
+          <span>
+            {anyError instanceof Error ? anyError.message : 'Unable to load analytics from the backend.'}
+          </span>
+          <Button size="sm" variant="outline" onClick={handleRetryAll}>
+            <RefreshCw size={12} /> Retry
+          </Button>
+        </div>
+      )}
 
       <div className="grid gap-8 xl:grid-cols-[1.1fr_.9fr]">
         <div className="atelier-surface p-6">
@@ -82,7 +209,7 @@ export default function BusinessReportingPage() {
           <div className="mt-5 h-[230px]">
             {chartData.length === 0 ? (
               <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
-                No monthly trend data recorded yet.
+                No monthly transaction data recorded yet.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -99,6 +226,7 @@ export default function BusinessReportingPage() {
                       fontSize: 11,
                     }}
                   />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
                   <Bar dataKey="exchange" name="Exchange" fill="#d4af37" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="jobs" name="Karigar Works" fill="#64748b" radius={[4, 4, 0, 0]} />
                 </BarChart>
@@ -148,6 +276,89 @@ export default function BusinessReportingPage() {
               </div>
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Three-Lock Inspection Analytics & Financial Reconciliation Charts */}
+      <div className="grid gap-8 xl:grid-cols-2">
+        <div className="atelier-surface p-6">
+          <div className="hairline-b flex items-center justify-between pb-3">
+            <div className="flex items-center gap-2 font-editorial text-[20px] font-medium text-[#f5f3ee]">
+              <Lock size={15} className="text-[#e7cc78]" /> Three-Lock Outcomes ({inspections.length})
+            </div>
+            {avgDeviationMm !== null && (
+              <span className="mono text-[10px] text-[#e7cc78]">
+                Avg Dev: {avgDeviationMm.toFixed(4)} mm
+              </span>
+            )}
+          </div>
+          <div className="mt-5 h-[220px]">
+            {threeLockData.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
+                No Three-Lock inspections recorded yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={threeLockData} barGap={4}>
+                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} strokeDasharray="3 4" />
+                  <XAxis dataKey="lock" tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    contentStyle={{
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      backgroundColor: '#111114',
+                      color: '#f5f3ee',
+                      borderRadius: '8px',
+                      fontSize: 11,
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="pass" name="PASS" fill="#228b5e" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="fail" name="FAIL / INVALID" fill="#b83247" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="awaiting" name="AWAITING" fill="#64748b" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        <div className="atelier-surface p-6">
+          <div className="hairline-b flex items-center justify-between pb-3">
+            <div className="flex items-center gap-2 font-editorial text-[20px] font-medium text-[#f5f3ee]">
+              <BarChart3 size={15} className="text-[#e7cc78]" /> Business Reconciliation (INR)
+            </div>
+            <Pill tone="neutral">ACTUAL LEDGER</Pill>
+          </div>
+          <div className="mt-5 h-[220px]">
+            {financeChartData.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-[12px] text-[#98938a]">
+                No invoices or exchange settlements recorded yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={financeChartData}>
+                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} strokeDasharray="3 4" />
+                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fontSize: 10, fill: '#8f8a81' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    formatter={(val: number) => formatINR(val, 2)}
+                    contentStyle={{
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      backgroundColor: '#111114',
+                      color: '#f5f3ee',
+                      borderRadius: '8px',
+                      fontSize: 11,
+                    }}
+                  />
+                  <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                    {financeChartData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
         </div>
       </div>
 

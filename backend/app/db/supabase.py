@@ -1902,3 +1902,14 @@ class SupabaseRepository(BaseRepository):
                 )
                 row = cur.fetchone()
                 return dict(row) if row else None
+
+    def delete_digital_twin_document(
+        self, store_id: str, doc_id: str
+    ) -> bool:
+        with self._tx() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM digital_twin_documents WHERE store_id = %s AND id = %s",
+                    (store_id, doc_id),
+                )
+                return cur.rowcount > 0

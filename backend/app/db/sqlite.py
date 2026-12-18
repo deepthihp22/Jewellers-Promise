@@ -2577,3 +2577,14 @@ class SQLiteRepository(BaseRepository):
                 (store_id, doc_id),
             ).fetchone()
             return dict(row) if row else None
+
+    def delete_digital_twin_document(
+        self, store_id: str, doc_id: str
+    ) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM digital_twin_documents WHERE store_id = ? AND id = ?",
+                (store_id, doc_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0

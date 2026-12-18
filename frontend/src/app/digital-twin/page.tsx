@@ -21,12 +21,14 @@ import { useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Pill } from '@/components/ui/pill';
 import {
+  deleteDigitalTwinDocumentApi,
   fetchAuthenticatedGlbUrl,
   fetchCadModels,
   fetchDigitalTwinDocuments,
   fetchDigitalTwinInspections,
   fetchJobs,
   makeIdempotencyKey,
+  retryCadModelApi,
   runDigitalTwinCompareApi,
   uploadCadModelApi,
   uploadDigitalTwinDocumentApi,
@@ -377,6 +379,36 @@ function DigitalTwinContent() {
     }
   };
 
+  const handleEvidenceRemove = async (docId: string, kind: DigitalTwinDocumentKind) => {
+    if (!token) return;
+    setSetupError(null);
+    try {
+      await deleteDigitalTwinDocumentApi(token, docId);
+      if (kind === 'MATERIAL_CERTIFICATE' && selectedMaterialCertId === docId) {
+        setSelectedMaterialCertId('');
+      }
+      if (kind === 'ASSAY_REPORT' && selectedAssayReportId === docId) {
+        setSelectedAssayReportId('');
+      }
+      await queryClient.invalidateQueries({ queryKey: ['dt-documents'] });
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'Unable to remove document.');
+    }
+  };
+
+  const retryModelMutation = useMutation({
+    mutationFn: (modelId: string) => retryCadModelApi(token!, modelId),
+    onSuccess: () => {
+      setUploadError(null);
+      pollStartRef.current = Date.now();
+      setPollTimedOut(false);
+      void queryClient.invalidateQueries({ queryKey: ['dt-models'] });
+    },
+    onError: (err) => {
+      setUploadError(err instanceof Error ? err.message : 'Failed to retry model processing.');
+    },
+  });
+
   const handleEvidenceUpload = async (file: File, kind: DigitalTwinDocumentKind) => {
     if (!token) return;
     setSetupError(null);
@@ -698,8 +730,20 @@ function DigitalTwinContent() {
         </div>
       )}
       {activeCad && activeCad.status === 'FAILED' && (
-        <div className="rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
-          Conversion failed for <b>{activeCad.original_filename}</b>: {activeCad.error_message}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d65c74]/40 bg-[#441320]/60 p-3.5 text-[12px] text-[#f4a5b4]">
+          <span>
+            Conversion failed for <b>{activeCad.original_filename}</b>: {activeCad.error_message}
+          </span>
+          {canUpload && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={retryModelMutation.isPending}
+              onClick={() => retryModelMutation.mutate(activeCad.id)}
+            >
+              {retryModelMutation.isPending ? 'Retrying...' : 'Retry Processing'}
+            </Button>
+          )}
         </div>
       )}
 
@@ -713,6 +757,7 @@ function DigitalTwinContent() {
                   { id: '3d', label: '3D' },
                   { id: 'heatmap', label: 'Deviation Heatmap' },
                   { id: 'overlay', label: 'Overlay' },
+                  { id: 'side_by_side', label: 'Side-by-Side' },
                   { id: 'cad', label: 'CAD Master' },
                   { id: 'as_made', label: 'As-Made' },
                 ] as { id: TwinViewMode; label: string }[]
@@ -793,6 +838,7 @@ function DigitalTwinContent() {
             selectedComponent={selectedComponent}
             onSelectComponent={setSelectedComponent}
             onGeometryMeasured={setMeasuredFallback}
+            toleranceMm={toleranceMm}
             emptyMessage={emptyViewportMessage}
           />
 
@@ -1302,25 +1348,38 @@ function DigitalTwinContent() {
                       <div className="text-[11px] text-[#c7c2b9] truncate">
                         {activeDoc ? activeDoc.original_filename : 'No document uploaded (PDF, PNG, JPG)'}
                       </div>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-[#f5f3ee] hover:border-[#d4af37]/50">
-                        <Upload size={12} />{' '}
-                        {docUploadingKind === kind
-                          ? 'Uploading...'
-                          : kind === 'MATERIAL_CERTIFICATE'
-                            ? 'Upload Material Certificate'
-                            : 'Upload Assay Report'}
-                        <input
-                          type="file"
-                          accept=".pdf,.png,.jpg,.jpeg"
-                          className="hidden"
-                          disabled={docUploadingKind !== null}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) void handleEvidenceUpload(f, kind);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-[#f5f3ee] hover:border-[#d4af37]/50">
+                          <Upload size={12} />{' '}
+                          {docUploadingKind === kind
+                            ? 'Uploading...'
+                            : activeDoc
+                              ? 'Replace'
+                              : kind === 'MATERIAL_CERTIFICATE'
+                                ? 'Upload Material Certificate'
+                                : 'Upload Assay Report'}
+                          <input
+                            type="file"
+                            accept=".pdf,.png,.jpg,.jpeg"
+                            className="hidden"
+                            disabled={docUploadingKind !== null}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleEvidenceUpload(f, kind);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        {activeDoc && (
+                          <button
+                            type="button"
+                            onClick={() => void handleEvidenceRemove(activeDoc.id, kind)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#d65c74]/40 px-2 py-1 text-[11px] text-[#f4a5b4] hover:bg-[#441320]/60"
+                          >
+                            <X size={11} /> Remove
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

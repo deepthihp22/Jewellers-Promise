@@ -145,13 +145,52 @@ def test_same_model_id_rejected_and_volume_boundary_math():
         )
         cad_id = up.json()["id"]
 
-        # Same model ID rejected
+        # Identical model comparison generates valid 0.0000 mm uniform green heatmap and passes Shape Lock
         same_res = client.post(
             "/api/v1/digital-twin/compare",
             headers={"Authorization": f"Bearer {tok}"},
             json={"cad_model_id": cad_id, "as_made_model_id": cad_id, "tolerance_mm": 0.35},
         )
-        assert same_res.status_code == 422
+        assert same_res.status_code == 201, same_res.text
+        same_body = same_res.json()
+        assert same_body["shape_lock"]["status"] == "PASS"
+        assert same_body["deviation"]["max_deviation_mm"] == 0.0
+        assert same_body["heatmap_glb_path"]
+        hm_resp = client.get(
+            f"/api/v1/digital-twin/inspections/{same_body['id']}/heatmap.glb",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert hm_resp.status_code == 200
+        assert hm_resp.content[:4] == b"glTF"
+
+        # Retry model processing endpoint works using stored original CAD
+        retry_res = client.post(
+            f"/api/v1/digital-twin/models/{cad_id}/retry",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert retry_res.status_code == 202
+
+        # Upload and remove evidence document
+        doc_res = client.post(
+            "/api/v1/digital-twin/documents/upload",
+            headers={"Authorization": f"Bearer {tok}"},
+            files={"file": ("cert.pdf", b"%PDF-1.4 cert", "application/pdf")},
+            data={"document_kind": "MATERIAL_CERTIFICATE"},
+        )
+        assert doc_res.status_code == 201
+        doc_id = doc_res.json()["id"]
+        del_res = client.delete(
+            f"/api/v1/digital-twin/documents/{doc_id}",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert del_res.status_code == 204
+        assert (
+            client.get(
+                f"/api/v1/digital-twin/documents/{doc_id}/download",
+                headers={"Authorization": f"Bearer {tok}"},
+            ).status_code
+            == 404
+        )
 
         # Volume Lock exact boundary (0.5000 vs 0.5263 -> 5.00% diff <= 5.0% -> PASS)
         vol_at_limit = client.post(

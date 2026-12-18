@@ -62,17 +62,60 @@ export function notifyAuthInvalid(detail?: string): void {
   }
 }
 
+export type ApiErrorKind =
+  | 'NETWORK'
+  | 'TIMEOUT'
+  | 'AUTH'
+  | 'FORBIDDEN'
+  | 'VALIDATION'
+  | 'SERVER'
+  | 'API';
+
 export class ApiError extends Error {
   status: number;
   errorCode: string;
   detail: string;
+  kind: ApiErrorKind;
 
-  constructor(status: number, detail: string, errorCode = 'API_ERROR') {
+  constructor(
+    status: number,
+    detail: string,
+    errorCode = 'API_ERROR',
+    kind?: ApiErrorKind
+  ) {
     super(detail);
     this.status = status;
     this.detail = detail;
     this.errorCode = errorCode;
+    this.kind = kind || classifyApiError(status, errorCode);
   }
+}
+
+function classifyApiError(status: number, errorCode: string): ApiErrorKind {
+  if (errorCode === 'TIMEOUT') return 'TIMEOUT';
+  if (status === 0) return 'NETWORK';
+  if (status === 401) return 'AUTH';
+  if (status === 403) return 'FORBIDDEN';
+  if (status === 422 || status === 400) return 'VALIDATION';
+  if (status >= 500) return 'SERVER';
+  return 'API';
+}
+
+const TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const PUBLIC_AUTH_PATHS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+]);
+
+function isPublicAuthPath(path: string): boolean {
+  const clean = path.split('?')[0];
+  return PUBLIC_AUTH_PATHS.has(clean);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function makeIdempotencyKey(prefix = 'idem'): string {
@@ -89,8 +132,12 @@ async function apiFetch<T>(
     token?: string | null;
     body?: unknown;
     idempotencyKey?: string;
+    timeoutMs?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -105,28 +152,92 @@ async function apiFetch<T>(
   }
 
   const baseUrl = requireApiBaseUrl();
-  const res = await fetch(`${baseUrl}${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const timeoutMs = options.timeoutMs ?? 25_000;
+  const maxRetries = options.maxRetries ?? (method === 'GET' ? 2 : 0);
 
-  if (res.status === 204) {
-    return undefined as T;
-  }
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (res.status === 401) {
-      notifyAuthInvalid(data.detail);
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
+    const onExternalAbort = () => controller.abort('cancelled');
+    if (options.signal) {
+      if (options.signal.aborted) {
+        clearTimeout(timer);
+        throw new ApiError(0, 'Request cancelled.', 'CANCELLED', 'NETWORK');
+      }
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
     }
-    throw new ApiError(
-      res.status,
-      data.detail || `Request failed (${res.status})`,
-      data.error_code || 'API_ERROR'
-    );
+
+    try {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+
+      if (res.status === 204) {
+        return undefined as T;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        // Retry only safe GET requests on temporary gateway/outage responses (502/503/504).
+        // Never clear or reset auth on 5xx, 403, or network failures.
+        if (TRANSIENT_STATUSES.has(res.status) && attempt < maxRetries) {
+          await sleep(500 * Math.pow(2, attempt));
+          continue;
+        }
+        // Only treat 401 as session invalid when a Bearer token was actually sent
+        // to a protected endpoint.
+        if (res.status === 401 && options.token && !isPublicAuthPath(path)) {
+          notifyAuthInvalid(data.detail);
+        }
+        const fallbackDetail =
+          res.status === 502 || res.status === 503 || res.status === 504
+            ? `Service temporarily unavailable (HTTP ${res.status}). Your session is preserved — please retry.`
+            : `Request failed (${res.status})`;
+        throw new ApiError(
+          res.status,
+          data.detail || fallbackDetail,
+          data.error_code || (TRANSIENT_STATUSES.has(res.status) ? 'GATEWAY_ERROR' : 'API_ERROR')
+        );
+      }
+      return data as T;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      const isTimeout =
+        err instanceof DOMException && err.name === 'AbortError' && controller.signal.reason === 'timeout';
+      const isCancelled =
+        err instanceof DOMException && err.name === 'AbortError' && controller.signal.reason === 'cancelled';
+      if (isCancelled) {
+        throw new ApiError(0, 'Request cancelled.', 'CANCELLED', 'NETWORK');
+      }
+      lastError = new ApiError(
+        0,
+        isTimeout
+          ? 'Request timed out while contacting the backend. Your session is preserved — please retry.'
+          : 'Unable to reach the backend server. Your session is preserved — please retry.',
+        isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+        isTimeout ? 'TIMEOUT' : 'NETWORK'
+      );
+      if (attempt < maxRetries) {
+        await sleep(500 * Math.pow(2, attempt));
+        continue;
+      }
+      throw lastError;
+    } finally {
+      clearTimeout(timer);
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onExternalAbort);
+      }
+    }
   }
-  return data as T;
+  throw lastError instanceof Error
+    ? lastError
+    : new ApiError(0, 'Unable to reach the backend server.', 'NETWORK_ERROR', 'NETWORK');
 }
 
 // Health & Shopkeeper Auth
@@ -621,11 +732,20 @@ export async function fetchAnalyticsOverview(
 
 export async function fetchAnalyticsReconciliation(
   token: string,
-  params?: { category?: FindingCategory; severity?: 'LOW' | 'MEDIUM' | 'HIGH'; limit?: number; offset?: number }
+  params?: {
+    category?: FindingCategory;
+    severity?: 'LOW' | 'MEDIUM' | 'HIGH';
+    since?: string;
+    until?: string;
+    limit?: number;
+    offset?: number;
+  }
 ): Promise<{ store_id: string; items: AnalyticsFinding[]; total: number }> {
   const qs = new URLSearchParams();
   if (params?.category) qs.set('category', params.category);
   if (params?.severity) qs.set('severity', params.severity);
+  if (params?.since) qs.set('since', params.since);
+  if (params?.until) qs.set('until', params.until);
   if (params?.limit) qs.set('limit', String(params.limit));
   if (params?.offset) qs.set('offset', String(params.offset));
   const query = qs.toString() ? `?${qs.toString()}` : '';
@@ -652,6 +772,7 @@ export async function uploadCadModelApi(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${baseUrl}/digital-twin/models/upload`);
+    xhr.timeout = 120_000;
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     if (idempotencyKey) {
       xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
@@ -670,14 +791,43 @@ export async function uploadCadModelApi(
           if (xhr.status === 401) {
             notifyAuthInvalid(data.detail);
           }
-          reject(new ApiError(xhr.status, data.detail || `Upload failed (${xhr.status})`, data.error_code));
+          const msg =
+            data.detail ||
+            (TRANSIENT_STATUSES.has(xhr.status)
+              ? `Service temporarily unavailable (HTTP ${xhr.status}). Your session is preserved — please retry.`
+              : `Upload failed (${xhr.status})`);
+          reject(new ApiError(xhr.status, msg, data.error_code));
         }
       } catch {
         reject(new ApiError(xhr.status, `Upload failed (${xhr.status})`));
       }
     };
-    xhr.onerror = () => reject(new ApiError(0, 'Network error while uploading CAD file.'));
+    xhr.ontimeout = () =>
+      reject(
+        new ApiError(
+          0,
+          'CAD upload timed out. Your session is preserved — please retry.',
+          'TIMEOUT',
+          'TIMEOUT'
+        )
+      );
+    xhr.onerror = () =>
+      reject(
+        new ApiError(
+          0,
+          'Network error while uploading CAD file. Your session is preserved — please retry.',
+          'NETWORK_ERROR',
+          'NETWORK'
+        )
+      );
     xhr.send(form);
+  });
+}
+
+export async function retryCadModelApi(token: string, modelId: string): Promise<CadModelRecord> {
+  return apiFetch(`/digital-twin/models/${encodeURIComponent(modelId)}/retry`, {
+    method: 'POST',
+    token,
   });
 }
 
@@ -698,18 +848,57 @@ export async function fetchCadModel(token: string, modelId: string): Promise<Cad
 
 export async function fetchAuthenticatedGlbUrl(token: string, path: string): Promise<string> {
   const baseUrl = requireApiBaseUrl();
-  const res = await fetch(`${baseUrl}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      notifyAuthInvalid(errBody.detail);
+  const maxRetries = 2;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort('timeout'), 45_000);
+    try {
+      const res = await fetch(`${baseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        if (TRANSIENT_STATUSES.has(res.status) && attempt < maxRetries) {
+          await sleep(600 * Math.pow(2, attempt));
+          continue;
+        }
+        if (res.status === 401) {
+          notifyAuthInvalid(errBody.detail);
+        }
+        throw new ApiError(
+          res.status,
+          errBody.detail || `Failed to load 3D model (${res.status})`,
+          errBody.error_code
+        );
+      }
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      const isTimeout =
+        err instanceof DOMException && err.name === 'AbortError' && controller.signal.reason === 'timeout';
+      lastErr = new ApiError(
+        0,
+        isTimeout
+          ? 'Timed out while loading 3D model. Your session is preserved — please retry.'
+          : 'Network error while loading 3D model. Your session is preserved — please retry.',
+        isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+        isTimeout ? 'TIMEOUT' : 'NETWORK'
+      );
+      if (attempt < maxRetries) {
+        await sleep(600 * Math.pow(2, attempt));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
     }
-    throw new ApiError(res.status, errBody.detail || `Failed to load 3D model (${res.status})`, errBody.error_code);
   }
-  const blob = await res.blob();
-  return URL.createObjectURL(blob);
+  throw lastErr instanceof Error
+    ? lastErr
+    : new ApiError(0, 'Failed to load 3D model.', 'NETWORK_ERROR', 'NETWORK');
 }
 
 export async function uploadDigitalTwinDocumentApi(
@@ -724,19 +913,45 @@ export async function uploadDigitalTwinDocumentApi(
   form.append('document_kind', documentKind);
   if (jobId) form.append('job_id', jobId);
 
-  const res = await fetch(`${baseUrl}/digital-twin/documents/upload`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (res.status === 401) {
-      notifyAuthInvalid(data.detail);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort('timeout'), 45_000);
+  try {
+    const res = await fetch(`${baseUrl}/digital-twin/documents/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401) {
+        notifyAuthInvalid(data.detail);
+      }
+      throw new ApiError(
+        res.status,
+        data.detail || `Document upload failed (${res.status})`,
+        data.error_code
+      );
     }
-    throw new ApiError(res.status, data.detail || `Document upload failed (${res.status})`, data.error_code);
+    return data as DigitalTwinDocumentRecord;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(
+      0,
+      'Unable to upload document right now. Your session is preserved — please retry.',
+      'NETWORK_ERROR',
+      'NETWORK'
+    );
+  } finally {
+    clearTimeout(timer);
   }
-  return data as DigitalTwinDocumentRecord;
+}
+
+export async function deleteDigitalTwinDocumentApi(token: string, docId: string): Promise<void> {
+  return apiFetch(`/digital-twin/documents/${encodeURIComponent(docId)}`, {
+    method: 'DELETE',
+    token,
+  });
 }
 
 export async function fetchDigitalTwinDocuments(
