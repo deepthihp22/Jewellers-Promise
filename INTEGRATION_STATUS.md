@@ -22,11 +22,13 @@
 
 | **Reports Calendar & Manual Gold Rates** | **Done** | Replaced date inputs in `reports/page.tsx` with interactive `CalendarPicker` (single-day / date-range, month navigation, clear selection, CSV export with date range, empty state `"No business activity recorded for this date."`); disabled external live gold-price API calls in `backend/app/routers/rates.py`, added `POST /api/v1/rates/manual/batch` (exact `Decimal` 24K/22K/18K derivation or custom per-karat values), and added manual store gold rates bar + modal in `exchange/page.tsx`. |
 
+| **CAD Comparison & Auto-Heatmap** | **Done** | Auto-runs `POST /api/v1/digital-twin/compare` once when both CAD Master and As-Made models are `READY` without an existing heatmap; denser reference sampling (`max(12000, faces * 2)`) and explicit empty-mesh guards in `cad_pipeline.py`; `THREE.DoubleSide` on heatmap material in `DigitalTwinStudio3D.tsx`; surfaces heatmap fetch errors in `digital-twin/page.tsx`; verified across 8 scenarios in `test_phase15_heatmap_comparison.py`. |
+
 ---
 
 ## 2. Verification Gate Results
 
-- `cd backend && python -m pytest -v` — **76 passed, 2 skipped, 0 failed** (live Postgres tests skipped without `DATABASE_URL`).
+- `cd backend && python -m pytest -v` — **77 passed, 2 skipped, 0 failed** (live Postgres tests skipped without `DATABASE_URL`).
 - `cd frontend && npx tsc --noEmit` — **Passed** (0 errors).
 - `cd frontend && npm run lint` — **Passed** (`✔ No ESLint warnings or errors`).
 - `cd frontend && npm run build` — **Passed** (15/15 App Router routes built cleanly).

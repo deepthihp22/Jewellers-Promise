@@ -303,6 +303,8 @@ function DigitalTwinContent() {
     };
   }, [token, activeAsMadeId, activeAsMadeStatus]);
 
+  const autoComparedPairRef = useRef<string | null>(null);
+
   useEffect(() => {
     let revoked = false;
     let objectUrl: string | null = null;
@@ -316,10 +318,14 @@ function DigitalTwinContent() {
         else {
           objectUrl = url;
           setHeatmapGlbUrl(url);
+          setGlbError(null);
         }
       })
-      .catch(() => {
-        if (!revoked) setHeatmapGlbUrl(null);
+      .catch((err) => {
+        if (!revoked) {
+          setHeatmapGlbUrl(null);
+          setGlbError(err instanceof Error ? err.message : 'Failed to load deviation heatmap.');
+        }
       });
     return () => {
       revoked = true;
@@ -525,19 +531,53 @@ function DigitalTwinContent() {
     },
   });
 
-  const emptyViewportMessage = glbLoading
-    ? 'Loading 3D geometry...'
-    : glbError
-      ? glbError
-      : activeCad && (activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING')
-        ? `Processing geometry for ${activeCad.original_filename} (${activeCad.status})...`
-        : activeCad && activeCad.status === 'FAILED'
-          ? `Conversion failed for ${activeCad.original_filename}.`
-          : viewMode === 'heatmap' && !activeAsMade
-            ? 'Deviation analysis unavailable. Upload an As-Made 3D scan.'
-            : viewMode === 'as_made' && !activeAsMade
-              ? 'Awaiting actual 3D scan. Upload an As-Made scan to inspect.'
-              : 'Upload your first CAD model to begin.';
+  // Automatically run comparison & generate deviation heatmap when both CAD Master and As-Made are READY
+  useEffect(() => {
+    if (
+      !token ||
+      !canUpload ||
+      !activeCadId ||
+      activeCadStatus !== 'READY' ||
+      !activeAsMadeId ||
+      activeAsMadeStatus !== 'READY' ||
+      inspectionsQuery.isLoading ||
+      compareMutation.isPending
+    ) {
+      return;
+    }
+    const pairKey = `${activeCadId}:${activeAsMadeId}`;
+    if (latestHeatmapPath || autoComparedPairRef.current === pairKey) {
+      return;
+    }
+    autoComparedPairRef.current = pairKey;
+    compareMutation.mutate(false);
+  }, [
+    token,
+    canUpload,
+    activeCadId,
+    activeCadStatus,
+    activeAsMadeId,
+    activeAsMadeStatus,
+    inspectionsQuery.isLoading,
+    latestHeatmapPath,
+    compareMutation,
+  ]);
+
+  const emptyViewportMessage = compareMutation.isPending
+    ? 'Comparing CAD Master and As-Made geometry & generating deviation heatmap...'
+    : glbLoading
+      ? 'Loading 3D geometry...'
+      : glbError
+        ? glbError
+        : activeCad && (activeCad.status === 'QUEUED' || activeCad.status === 'PROCESSING')
+          ? `Processing geometry for ${activeCad.original_filename} (${activeCad.status})...`
+          : activeCad && activeCad.status === 'FAILED'
+            ? `Conversion failed for ${activeCad.original_filename}.`
+            : viewMode === 'heatmap' && !activeAsMade
+              ? 'Deviation analysis unavailable. Upload an As-Made 3D scan.'
+              : viewMode === 'as_made' && !activeAsMade
+                ? 'Awaiting actual 3D scan. Upload an As-Made scan to inspect.'
+                : 'Upload your first CAD model to begin.';
 
   const shapeLock = latestInspection?.shape_lock || {
     lock_name: 'Shape Lock' as const,

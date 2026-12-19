@@ -185,9 +185,10 @@ function StyledModel({
         if (mode === 'heatmap' && mesh.geometry?.attributes?.color) {
           mesh.material = new THREE.MeshStandardMaterial({
             vertexColors: true,
-            metalness: 0.2,
-            roughness: 0.4,
+            metalness: 0.15,
+            roughness: 0.45,
             wireframe: isWireOnly,
+            side: THREE.DoubleSide,
           });
         } else if (mode === 'overlay_cad') {
           mesh.material = new THREE.MeshPhysicalMaterial({

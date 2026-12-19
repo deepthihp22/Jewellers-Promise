@@ -394,6 +394,10 @@ def compare_cad_to_as_made(
 
     cad_mesh = _scene_to_merged_mesh(cad_scene)
     as_made_mesh = _scene_to_merged_mesh(as_made_scene).copy()
+    if len(cad_mesh.vertices) == 0 or len(cad_mesh.faces) == 0:
+        raise ValueError("CAD Master mesh contains no valid geometry for surface comparison.")
+    if len(as_made_mesh.vertices) == 0 or len(as_made_mesh.faces) == 0:
+        raise ValueError("As-Made mesh contains no valid geometry for surface comparison.")
 
     cad_center = cad_mesh.bounding_box.centroid
     as_center = as_made_mesh.bounding_box.centroid
@@ -402,7 +406,7 @@ def compare_cad_to_as_made(
     as_made_mesh.apply_translation(-as_center)
 
     cad_samples, _ = trimesh.sample.sample_surface(
-        cad_centered, min(25000, max(4000, len(cad_centered.faces) * 2)), seed=42
+        cad_centered, min(25000, max(12000, len(cad_centered.faces) * 2)), seed=42
     )
     cad_ref_points = (
         np.vstack([cad_centered.vertices, cad_samples]) if len(cad_centered.vertices) > 0 else cad_samples
